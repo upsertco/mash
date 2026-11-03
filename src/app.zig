@@ -1,0 +1,578 @@
+//! App state and event handling. Drawing lives in ui.zig.
+//!
+//! Threading model: the main thread owns all of `App`. Network fetches and
+//! actions run as background tasks in `group`; they only touch thread-safe
+//! things (the HTTP client, the general-purpose allocator, the event queue)
+//! and hand their results back by posting an `Event`.
+
+const std = @import("std");
+const vaxis = @import("vaxis");
+const model = @import("model.zig");
+const linear = @import("linear.zig");
+const config = @import("config.zig");
+const tabs = @import("tabs.zig");
+const action = @import("action.zig");
+const filter = @import("filter.zig");
+
+pub const Event = union(enum) {
+    key_press: vaxis.Key,
+    winsize: vaxis.Winsize,
+    fetched: *FetchResult,
+    action_done: *ActionResult,
+    status_timeout: u32,
+};
+
+pub const Loop = vaxis.Loop(Event);
+
+/// Produced by a fetch task; owned by the main thread once posted.
+pub const FetchResult = struct {
+    arena: std.heap.ArenaAllocator,
+    kind: Kind,
+    generation: u32,
+    outcome: union(enum) {
+        issues: linear.Client.Issues,
+        favorites: []tabs.Favorite,
+        failed: []const u8,
+    },
+
+    pub const Kind = union(enum) { favorites, tab: model.Source };
+
+    fn destroy(self: *FetchResult, gpa: std.mem.Allocator) void {
+        self.arena.deinit();
+        gpa.destroy(self);
+    }
+};
+
+pub const ActionResult = struct {
+    name: []const u8,
+    ok: bool,
+    /// gpa-owned.
+    message: []u8,
+};
+
+pub const Tab = struct {
+    spec: tabs.TabSpec,
+    /// The name Linear returned for the view/project (gpa-owned).
+    name: []u8 = &.{},
+    state: enum { idle, loading, loaded, failed } = .idle,
+    /// Bumped on every refresh so a slow, stale response can be ignored.
+    generation: u32 = 0,
+    data: ?*FetchResult = null,
+    /// Index into `visible` of the selected row.
+    cursor: usize = 0,
+    /// First visible row in the list (for scrolling).
+    scroll: usize = 0,
+    filter: std.ArrayList(u8) = .empty,
+    /// Indices into `issues()` that pass the filter.
+    visible: std.ArrayList(usize) = .empty,
+
+    pub fn label(self: *const Tab) []const u8 {
+        return if (!self.spec.fixed_label and self.name.len > 0) self.name else self.spec.label;
+    }
+
+    pub fn issues(self: *const Tab) []const model.Issue {
+        const d = self.data orelse return &.{};
+        return switch (d.outcome) {
+            .issues => |i| i.issues,
+            else => &.{},
+        };
+    }
+
+    pub fn capped(self: *const Tab) bool {
+        const d = self.data orelse return false;
+        return d.outcome == .issues and d.outcome.issues.capped;
+    }
+
+    pub fn errorMessage(self: *const Tab) []const u8 {
+        const d = self.data orelse return "";
+        return if (d.outcome == .failed) d.outcome.failed else "";
+    }
+
+    pub fn selected(self: *const Tab) ?model.Issue {
+        if (self.cursor >= self.visible.items.len) return null;
+        return self.issues()[self.visible.items[self.cursor]];
+    }
+
+    fn deinit(self: *Tab, gpa: std.mem.Allocator) void {
+        if (self.data) |d| d.destroy(gpa);
+        gpa.free(self.name);
+        self.filter.deinit(gpa);
+        self.visible.deinit(gpa);
+    }
+
+    /// Recompute `visible`. If `keep_uuid` is still visible, select it.
+    fn refilter(self: *Tab, gpa: std.mem.Allocator, keep_uuid: ?[]const u8) !void {
+        self.visible.clearRetainingCapacity();
+        for (self.issues(), 0..) |issue, i| {
+            if (filter.matches(issue, self.filter.items)) try self.visible.append(gpa, i);
+        }
+        // Keep the same issue selected if it's still there.
+        self.cursor = 0;
+        if (keep_uuid) |uuid| for (self.visible.items, 0..) |idx, pos| {
+            if (std.mem.eql(u8, self.issues()[idx].uuid, uuid)) {
+                self.cursor = pos;
+                break;
+            }
+        };
+    }
+};
+
+pub const Status = struct {
+    kind: enum { none, info, ok, err } = .none,
+    text: std.ArrayList(u8) = .empty,
+    id: u32 = 0,
+};
+
+pub const App = struct {
+    gpa: std.mem.Allocator,
+    /// Lives for the whole run: config, tab specs, copied favorites.
+    arena: std.mem.Allocator,
+    io: std.Io,
+    env: *const std.process.Environ.Map,
+    client: *linear.Client,
+    loop: *Loop,
+    cfg: config.Config,
+
+    /// Background tasks (fetches, actions, timers).
+    group: std.Io.Group = .init,
+    tabs: std.ArrayList(Tab) = .empty,
+    active: usize = 0,
+    mode: enum { normal, filter, help } = .normal,
+    input: vaxis.widgets.TextInput,
+    show_preview: bool = true,
+    status: Status = .{},
+    favorites_failed: bool = false,
+    quit: bool = false,
+
+    pub fn init(
+        gpa: std.mem.Allocator,
+        arena: std.mem.Allocator,
+        io: std.Io,
+        env: *const std.process.Environ.Map,
+        client: *linear.Client,
+        loop: *Loop,
+        cfg: config.Config,
+    ) App {
+        return .{
+            .gpa = gpa,
+            .arena = arena,
+            .io = io,
+            .env = env,
+            .client = client,
+            .loop = loop,
+            .cfg = cfg,
+            .input = .init(gpa),
+        };
+    }
+
+    /// Show the tabs we know about before favorites arrive, and start loading.
+    pub fn start(self: *App) !void {
+        const specs = try tabs.build(self.arena, self.cfg.file, &.{});
+        for (specs) |spec| {
+            try self.tabs.append(self.gpa, .{ .spec = spec });
+            self.reload(self.tabs.items.len - 1);
+        }
+        self.spawn(fetchTask, .{ self, FetchResult.Kind.favorites, 0 });
+    }
+
+    pub fn deinit(self: *App) void {
+        // Cancel running fetches/actions and wait for them to finish, then
+        // free any results they posted that we never handled.
+        self.group.cancel(self.io);
+        while (self.loop.tryEvent() catch null) |ev| self.discard(ev);
+        for (self.tabs.items) |*t| t.deinit(self.gpa);
+        self.tabs.deinit(self.gpa);
+        self.input.deinit();
+        self.status.text.deinit(self.gpa);
+    }
+
+    fn discard(self: *App, ev: Event) void {
+        switch (ev) {
+            .fetched => |r| r.destroy(self.gpa),
+            .action_done => |r| {
+                self.gpa.free(r.message);
+                self.gpa.destroy(r);
+            },
+            else => {},
+        }
+    }
+
+    pub fn activeTab(self: *App) ?*Tab {
+        if (self.active >= self.tabs.items.len) return null;
+        return &self.tabs.items[self.active];
+    }
+
+    // ------------------------------------------------------------ background work
+
+    /// Run `func(args)` on another thread. If that isn't possible, say so in
+    /// the footer rather than crashing.
+    fn spawn(self: *App, comptime func: anytype, args: std.meta.ArgsTuple(@TypeOf(func))) void {
+        self.group.concurrent(self.io, func, args) catch {
+            self.setStatus(.err, "couldn't start a background task", .{});
+        };
+    }
+
+    fn reload(self: *App, index: usize) void {
+        const tab = &self.tabs.items[index];
+        tab.generation +%= 1;
+        tab.state = .loading;
+        self.spawn(fetchTask, .{ self, FetchResult.Kind{ .tab = tab.spec.source }, tab.generation });
+    }
+
+    fn fetchTask(self: *App, kind: FetchResult.Kind, generation: u32) void {
+        const res = self.gpa.create(FetchResult) catch return;
+        res.* = .{ .arena = .init(self.gpa), .kind = kind, .generation = generation, .outcome = undefined };
+        const arena = res.arena.allocator();
+        var diag: linear.Diagnostic = .{};
+        res.outcome = switch (kind) {
+            .favorites => if (self.client.favorites(arena, &diag)) |favs|
+                .{ .favorites = favs }
+            else |err|
+                .{ .failed = failMessage(diag, err) },
+            .tab => |source| if (self.client.issues(arena, source, &diag)) |list|
+                .{ .issues = list }
+            else |err|
+                .{ .failed = failMessage(diag, err) },
+        };
+        self.loop.postEvent(.{ .fetched = res }) catch res.destroy(self.gpa);
+    }
+
+    fn failMessage(diag: linear.Diagnostic, err: anyerror) []const u8 {
+        if (diag.message.len > 0) return diag.message;
+        return @errorName(err);
+    }
+
+    const ActionJob = struct {
+        name: []const u8,
+        command: []u8,
+        env: std.process.Environ.Map,
+    };
+
+    fn actionTask(self: *App, job: *ActionJob) void {
+        defer {
+            job.env.deinit();
+            self.gpa.free(job.command);
+            self.gpa.destroy(job);
+        }
+        const res = self.gpa.create(ActionResult) catch return;
+        res.* = .{ .name = job.name, .ok = false, .message = &.{} };
+
+        if (std.process.run(self.gpa, self.io, .{
+            .argv = &.{ "/bin/sh", "-c", job.command },
+            .environ_map = &job.env,
+            .stdout_limit = .limited(64 * 1024),
+            .stderr_limit = .limited(64 * 1024),
+        })) |run| {
+            defer self.gpa.free(run.stdout);
+            defer self.gpa.free(run.stderr);
+            res.ok = run.term.success();
+            if (!res.ok) {
+                const line = lastLine(run.stderr) orelse lastLine(run.stdout);
+                res.message = if (line) |l|
+                    self.gpa.dupe(u8, l) catch &.{}
+                else switch (run.term) {
+                    .exited => |code| std.fmt.allocPrint(self.gpa, "exited with code {d}", .{code}) catch &.{},
+                    else => self.gpa.dupe(u8, "killed by a signal") catch &.{},
+                };
+            }
+        } else |err| {
+            res.message = std.fmt.allocPrint(self.gpa, "couldn't run: {s}", .{@errorName(err)}) catch &.{};
+        }
+        self.loop.postEvent(.{ .action_done = res }) catch {
+            self.gpa.free(res.message);
+            self.gpa.destroy(res);
+        };
+    }
+
+    fn statusTimer(self: *App, id: u32) void {
+        self.io.sleep(.fromSeconds(3), .awake) catch return;
+        self.loop.postEvent(.{ .status_timeout = id }) catch {};
+    }
+
+    // ------------------------------------------------------------ events
+
+    pub fn handle(self: *App, ev: Event) !void {
+        switch (ev) {
+            .key_press => |key| try self.onKey(key),
+            .fetched => |res| try self.onFetched(res),
+            .action_done => |res| {
+                defer {
+                    self.gpa.free(res.message);
+                    self.gpa.destroy(res);
+                }
+                if (res.ok)
+                    self.setStatus(.ok, "✓ {s}", .{res.name})
+                else
+                    self.setStatus(.err, "✗ {s}: {s}", .{ res.name, res.message });
+            },
+            .status_timeout => |id| if (id == self.status.id and self.status.kind == .ok) {
+                self.status.kind = .none;
+            },
+            .winsize => {}, // handled in main, which owns the screen
+        }
+    }
+
+    fn onFetched(self: *App, res: *FetchResult) !void {
+        switch (res.kind) {
+            .favorites => {
+                defer res.destroy(self.gpa);
+                switch (res.outcome) {
+                    .favorites => |favs| try self.applyFavorites(favs),
+                    .failed => |msg| {
+                        self.favorites_failed = true;
+                        self.setStatus(.err, "couldn't load favorites: {s}", .{msg});
+                    },
+                    .issues => unreachable,
+                }
+            },
+            .tab => |source| {
+                const tab = for (self.tabs.items) |*t| {
+                    if (sourceEql(t.spec.source, source) and t.generation == res.generation) break t;
+                } else {
+                    // The tab was removed or refreshed again; this result is stale.
+                    res.destroy(self.gpa);
+                    return;
+                };
+                // A failed refresh keeps the issues we already have on screen.
+                if (res.outcome == .failed and tab.issues().len > 0) {
+                    self.setStatus(.err, "couldn't refresh {s}: {s}", .{ tab.label(), res.outcome.failed });
+                    tab.state = .loaded;
+                    res.destroy(self.gpa);
+                    return;
+                }
+                const keep = if (tab.selected()) |s| s.uuid else null;
+                const old = tab.data;
+                tab.data = res;
+                tab.state = if (res.outcome == .failed) .failed else .loaded;
+                if (res.outcome == .issues) if (res.outcome.issues.name) |n| {
+                    self.gpa.free(tab.name);
+                    tab.name = try self.gpa.dupe(u8, n);
+                };
+                // `keep` points into the old data, so free it only afterwards.
+                try tab.refilter(self.gpa, keep);
+                if (old) |o| o.destroy(self.gpa);
+            },
+        }
+    }
+
+    /// Rebuild the tab list now that favorites are known. Tabs that already
+    /// exist (same source) keep their data, selection and filter.
+    fn applyFavorites(self: *App, favs: []const tabs.Favorite) !void {
+        // The favorites live in the result's arena, which is about to be
+        // freed; copy what the tab specs will point at.
+        const copied = try self.arena.alloc(tabs.Favorite, favs.len);
+        for (favs, copied) |f, *c| c.* = .{
+            .kind = f.kind,
+            .id = try self.arena.dupe(u8, f.id),
+            .name = try self.arena.dupe(u8, f.name),
+            .sort_order = f.sort_order,
+        };
+        const specs = try tabs.build(self.arena, self.cfg.file, copied);
+
+        const active_source = if (self.activeTab()) |t| t.spec.source else null;
+        var old = self.tabs;
+        self.tabs = .empty;
+        // If anything below fails, put the old tabs back rather than leak them.
+        errdefer {
+            for (self.tabs.items) |*t| t.deinit(self.gpa);
+            self.tabs.deinit(self.gpa);
+            self.tabs = old;
+        }
+        try self.tabs.ensureTotalCapacity(self.gpa, specs.len);
+
+        for (specs) |spec| {
+            const existing = for (old.items, 0..) |t, i| {
+                if (sourceEql(t.spec.source, spec.source)) break i;
+            } else null;
+            if (existing) |i| {
+                var t = old.orderedRemove(i);
+                t.spec = spec;
+                self.tabs.appendAssumeCapacity(t);
+            } else {
+                self.tabs.appendAssumeCapacity(.{ .spec = spec });
+                self.reload(self.tabs.items.len - 1);
+            }
+        }
+        for (old.items) |*t| t.deinit(self.gpa);
+        old.deinit(self.gpa);
+
+        self.active = 0;
+        if (active_source) |src| for (self.tabs.items, 0..) |t, i| {
+            if (sourceEql(t.spec.source, src)) self.active = i;
+        };
+    }
+
+    fn onKey(self: *App, key: vaxis.Key) !void {
+        if (key.matches('c', .{ .ctrl = true })) {
+            self.quit = true;
+            return;
+        }
+        switch (self.mode) {
+            .help => self.mode = .normal, // any key closes help
+            .filter => try self.onFilterKey(key),
+            .normal => {
+                // An error stays visible until the next key press.
+                if (self.status.kind == .err) self.status.kind = .none;
+                try self.onNormalKey(key);
+            },
+        }
+    }
+
+    fn onFilterKey(self: *App, key: vaxis.Key) !void {
+        const tab = self.activeTab() orelse {
+            self.mode = .normal;
+            return;
+        };
+        if (key.matches(vaxis.Key.escape, .{})) {
+            tab.filter.clearRetainingCapacity();
+            self.mode = .normal;
+        } else if (key.matches(vaxis.Key.enter, .{})) {
+            self.mode = .normal;
+            return;
+        } else {
+            try self.input.update(.{ .key_press = key });
+            tab.filter.clearRetainingCapacity();
+            try tab.filter.appendSlice(self.gpa, self.input.buf.firstHalf());
+            try tab.filter.appendSlice(self.gpa, self.input.buf.secondHalf());
+        }
+        try tab.refilter(self.gpa, if (tab.selected()) |sel| sel.uuid else null);
+    }
+
+    fn onNormalKey(self: *App, key: vaxis.Key) !void {
+        const tab = self.activeTab();
+        const Key = vaxis.Key;
+
+        if (key.matches('q', .{})) {
+            self.quit = true;
+        } else if (key.matches('?', .{})) {
+            self.mode = .help;
+        } else if (key.matches('j', .{}) or key.matches(Key.down, .{})) {
+            if (tab) |t| self.move(t, 1);
+        } else if (key.matches('k', .{}) or key.matches(Key.up, .{})) {
+            if (tab) |t| self.move(t, -1);
+        } else if (key.matches('d', .{ .ctrl = true }) or key.matches(Key.page_down, .{})) {
+            if (tab) |t| self.move(t, 10);
+        } else if (key.matches('u', .{ .ctrl = true }) or key.matches(Key.page_up, .{})) {
+            if (tab) |t| self.move(t, -10);
+        } else if (key.matches('g', .{}) or key.matches(Key.home, .{})) {
+            if (tab) |t| t.cursor = 0;
+        } else if (key.matches('G', .{}) or key.matches(Key.end, .{})) {
+            if (tab) |t| t.cursor = t.visible.items.len -| 1;
+        } else if (key.matches(']', .{}) or key.matches(Key.tab, .{}) or key.matches('l', .{}) or key.matches(Key.right, .{})) {
+            self.switchTab(1);
+        } else if (key.matches('[', .{}) or key.matches(Key.tab, .{ .shift = true }) or key.matches('h', .{}) or key.matches(Key.left, .{})) {
+            self.switchTab(-1);
+        } else if (key.matches('p', .{})) {
+            self.show_preview = !self.show_preview;
+        } else if (key.matches('r', .{})) {
+            if (tab != null) self.reload(self.active);
+        } else if (key.matches('/', .{})) {
+            if (tab) |t| {
+                self.input.clearRetainingCapacity();
+                try self.input.insertSliceAtCursor(t.filter.items);
+                self.mode = .filter;
+            }
+        } else if (key.matches(Key.escape, .{})) {
+            if (tab) |t| {
+                t.filter.clearRetainingCapacity();
+                try t.refilter(self.gpa, if (t.selected()) |sel| sel.uuid else null);
+            }
+        } else if (digit(key)) |n| {
+            if (n >= 1 and n <= self.tabs.items.len) self.active = n - 1;
+        } else {
+            for (self.cfg.actions) |a| {
+                if (key.matches(a.key[0], .{})) return self.runAction(a);
+            }
+        }
+    }
+
+    fn digit(key: vaxis.Key) ?usize {
+        inline for (1..10) |n| {
+            if (key.matches('0' + n, .{})) return n;
+        }
+        return null;
+    }
+
+    fn move(self: *App, tab: *Tab, delta: isize) void {
+        _ = self;
+        const len = tab.visible.items.len;
+        if (len == 0) return;
+        const next = @as(isize, @intCast(tab.cursor)) + delta;
+        tab.cursor = @intCast(std.math.clamp(next, 0, @as(isize, @intCast(len - 1))));
+    }
+
+    fn switchTab(self: *App, delta: isize) void {
+        const n = self.tabs.items.len;
+        if (n == 0) return;
+        const next = @mod(@as(isize, @intCast(self.active)) + delta, @as(isize, @intCast(n)));
+        self.active = @intCast(next);
+    }
+
+    fn runAction(self: *App, a: action.Action) !void {
+        const tab = self.activeTab() orelse return;
+        const issue = tab.selected() orelse {
+            self.setStatus(.err, "no issue selected", .{});
+            return;
+        };
+        // Everything the task needs is copied now: the issue's strings belong
+        // to the tab's data, which a refresh could free while the task runs.
+        const job = try self.gpa.create(ActionJob);
+        errdefer self.gpa.destroy(job);
+        job.name = a.name;
+        job.command = action.renderAlloc(self.gpa, a.command, issue) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // Templates are validated when config loads, so this is a bug.
+            else => {
+                self.setStatus(.err, "{s}: bad command template", .{a.name});
+                self.gpa.destroy(job);
+                return;
+            },
+        };
+        errdefer self.gpa.free(job.command);
+        job.env = try self.env.clone(self.gpa);
+        errdefer job.env.deinit();
+        try action.putIssueEnv(&job.env, issue);
+
+        self.setStatus(.info, "running {s}…", .{a.name});
+        self.group.concurrent(self.io, actionTask, .{ self, job }) catch {
+            self.setStatus(.err, "couldn't start {s}", .{a.name});
+            job.env.deinit();
+            self.gpa.free(job.command);
+            self.gpa.destroy(job);
+        };
+    }
+
+    fn setStatus(self: *App, kind: @FieldType(Status, "kind"), comptime fmt: []const u8, args: anytype) void {
+        self.status.text.clearRetainingCapacity();
+        self.status.text.print(self.gpa, fmt, args) catch {};
+        self.status.kind = kind;
+        self.status.id +%= 1;
+        if (kind == .ok) self.spawn(statusTimer, .{ self, self.status.id });
+    }
+};
+
+fn sourceEql(a: model.Source, b: model.Source) bool {
+    return switch (a) {
+        .my_issues => b == .my_issues,
+        .view => |id| b == .view and std.mem.eql(u8, id, b.view),
+        .project => |id| b == .project and std.mem.eql(u8, id, b.project),
+    };
+}
+
+fn lastLine(text: []const u8) ?[]const u8 {
+    const trimmed = std.mem.trimEnd(u8, text, " \t\r\n");
+    if (trimmed.len == 0) return null;
+    const start = if (std.mem.lastIndexOfScalar(u8, trimmed, '\n')) |i| i + 1 else 0;
+    return trimmed[start..];
+}
+
+test lastLine {
+    try std.testing.expectEqualStrings("boom", lastLine("ok\nboom\n\n").?);
+    try std.testing.expectEqual(@as(?[]const u8, null), lastLine("  \n"));
+}
+
+test sourceEql {
+    try std.testing.expect(sourceEql(.my_issues, .my_issues));
+    try std.testing.expect(sourceEql(.{ .view = "a" }, .{ .view = "a" }));
+    try std.testing.expect(!sourceEql(.{ .view = "a" }, .{ .project = "a" }));
+}
