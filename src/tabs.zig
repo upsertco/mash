@@ -20,6 +20,8 @@ pub const TabSpec = struct {
     /// True when the label came from config and must not be replaced by the
     /// name Linear returns.
     fixed_label: bool = false,
+    /// How the tab is sorted when it opens.
+    sort: model.SortBy = .linear,
 
     fn id(self: TabSpec) []const u8 {
         return switch (self.source) {
@@ -91,6 +93,14 @@ pub fn build(arena: std.mem.Allocator, file: config.File, favorites: []const Fav
         }
     }
 
+    // Starting sort: projects group by milestone unless config says otherwise.
+    for (list.items) |*tab| {
+        tab.sort = if (tab.source == .project) .milestone else .linear;
+        for (file.sort) |rule| {
+            if (tab.matchesName(rule.tab)) tab.sort = rule.by;
+        }
+    }
+
     return list.items;
 }
 
@@ -144,6 +154,21 @@ test "config tabs, hide and order" {
     try testing.expectEqualStrings("abc123", tabs[0].source.view);
     try testing.expect(tabs[0].fixed_label);
     try testing.expect(!tabs[4].fixed_label);
+}
+
+test "starting sort: projects by milestone, others Linear order, config overrides" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const file: config.File = .{ .sort = &.{
+        .{ .tab = "unblocked triage", .by = .sla },
+        .{ .tab = "my issues", .by = .priority },
+    } };
+    const tabs = try build(arena.allocator(), file, &favs);
+    // My Issues | Room Queue | Blocked Triage | Unblocked Triage
+    try testing.expectEqual(model.SortBy.priority, tabs[0].sort);
+    try testing.expectEqual(model.SortBy.milestone, tabs[1].sort);
+    try testing.expectEqual(model.SortBy.linear, tabs[2].sort);
+    try testing.expectEqual(model.SortBy.sla, tabs[3].sort);
 }
 
 test "My Issues can be turned off" {

@@ -13,6 +13,7 @@ const config = @import("config.zig");
 const tabs = @import("tabs.zig");
 const action = @import("action.zig");
 const filter = @import("filter.zig");
+const sort = @import("sort.zig");
 
 pub const Event = union(enum) {
     key_press: vaxis.Key,
@@ -58,13 +59,18 @@ pub const Tab = struct {
     /// Bumped on every refresh so a slow, stale response can be ignored.
     generation: u32 = 0,
     data: ?*FetchResult = null,
-    /// Index into `visible` of the selected row.
+    /// Index into `rows` of the selected row. Always an issue row when there
+    /// are any; never a header.
     cursor: usize = 0,
     /// First visible row in the list (for scrolling).
     scroll: usize = 0,
     filter: std.ArrayList(u8) = .empty,
-    /// Indices into `issues()` that pass the filter.
-    visible: std.ArrayList(usize) = .empty,
+    sort_by: model.SortBy,
+    /// What the list shows: issues that pass the filter, in sort order, with
+    /// header rows when grouped.
+    rows: std.ArrayList(sort.Row) = .empty,
+    /// How many issues pass the filter (rows minus headers).
+    match_count: usize = 0,
 
     pub fn label(self: *const Tab) []const u8 {
         return if (!self.spec.fixed_label and self.name.len > 0) self.name else self.spec.label;
@@ -89,31 +95,72 @@ pub const Tab = struct {
     }
 
     pub fn selected(self: *const Tab) ?model.Issue {
-        if (self.cursor >= self.visible.items.len) return null;
-        return self.issues()[self.visible.items[self.cursor]];
+        if (self.cursor >= self.rows.items.len) return null;
+        return switch (self.rows.items[self.cursor]) {
+            .issue => |i| self.issues()[i],
+            .header => null,
+        };
+    }
+
+    fn selectedUuid(self: *const Tab) ?[]const u8 {
+        return if (self.selected()) |s| s.uuid else null;
     }
 
     fn deinit(self: *Tab, gpa: std.mem.Allocator) void {
         if (self.data) |d| d.destroy(gpa);
         gpa.free(self.name);
         self.filter.deinit(gpa);
-        self.visible.deinit(gpa);
+        self.rows.deinit(gpa);
     }
 
-    /// Recompute `visible`. If `keep_uuid` is still visible, select it.
-    fn refilter(self: *Tab, gpa: std.mem.Allocator, keep_uuid: ?[]const u8) !void {
-        self.visible.clearRetainingCapacity();
+    /// Rebuild `rows` from the filter and sort. If `keep_uuid` is still
+    /// listed, select it; otherwise select the first issue.
+    fn rebuild(self: *Tab, gpa: std.mem.Allocator, keep_uuid: ?[]const u8) !void {
+        var matching: std.ArrayList(usize) = .empty;
+        defer matching.deinit(gpa);
         for (self.issues(), 0..) |issue, i| {
-            if (filter.matches(issue, self.filter.items)) try self.visible.append(gpa, i);
+            if (filter.matches(issue, self.filter.items)) try matching.append(gpa, i);
         }
-        // Keep the same issue selected if it's still there.
-        self.cursor = 0;
-        if (keep_uuid) |uuid| for (self.visible.items, 0..) |idx, pos| {
-            if (std.mem.eql(u8, self.issues()[idx].uuid, uuid)) {
+        self.match_count = matching.items.len;
+        try sort.arrange(gpa, &self.rows, self.issues(), matching.items, self.sort_by);
+
+        self.cursor = self.firstIssueRow() orelse 0;
+        if (keep_uuid) |uuid| for (self.rows.items, 0..) |row, pos| {
+            if (row == .issue and std.mem.eql(u8, self.issues()[row.issue].uuid, uuid)) {
                 self.cursor = pos;
                 break;
             }
         };
+    }
+
+    fn firstIssueRow(self: *const Tab) ?usize {
+        for (self.rows.items, 0..) |row, pos| if (row == .issue) return pos;
+        return null;
+    }
+
+    fn lastIssueRow(self: *const Tab) ?usize {
+        var pos = self.rows.items.len;
+        while (pos > 0) {
+            pos -= 1;
+            if (self.rows.items[pos] == .issue) return pos;
+        }
+        return null;
+    }
+
+    /// Move the selection by `delta` issues, skipping header rows and
+    /// stopping at either end.
+    fn moveBy(self: *Tab, delta: isize) void {
+        var remaining: usize = @abs(delta);
+        var pos = self.cursor;
+        while (remaining > 0) {
+            const next = if (delta > 0) pos + 1 else if (pos == 0) break else pos - 1;
+            if (next >= self.rows.items.len) break;
+            pos = next;
+            if (self.rows.items[pos] == .issue) {
+                self.cursor = pos;
+                remaining -= 1;
+            }
+        }
     }
 };
 
@@ -169,7 +216,7 @@ pub const App = struct {
     pub fn start(self: *App) !void {
         const specs = try tabs.build(self.arena, self.cfg.file, &.{});
         for (specs) |spec| {
-            try self.tabs.append(self.gpa, .{ .spec = spec });
+            try self.tabs.append(self.gpa, .{ .spec = spec, .sort_by = spec.sort });
             self.reload(self.tabs.items.len - 1);
         }
         self.spawn(fetchTask, .{ self, FetchResult.Kind.favorites, 0 });
@@ -349,7 +396,7 @@ pub const App = struct {
                     tab.name = try self.gpa.dupe(u8, n);
                 };
                 // `keep` points into the old data, so free it only afterwards.
-                try tab.refilter(self.gpa, keep);
+                try tab.rebuild(self.gpa, keep);
                 if (old) |o| o.destroy(self.gpa);
             },
         }
@@ -389,7 +436,7 @@ pub const App = struct {
                 t.spec = spec;
                 self.tabs.appendAssumeCapacity(t);
             } else {
-                self.tabs.appendAssumeCapacity(.{ .spec = spec });
+                self.tabs.appendAssumeCapacity(.{ .spec = spec, .sort_by = spec.sort });
                 self.reload(self.tabs.items.len - 1);
             }
         }
@@ -435,7 +482,7 @@ pub const App = struct {
             try tab.filter.appendSlice(self.gpa, self.input.buf.firstHalf());
             try tab.filter.appendSlice(self.gpa, self.input.buf.secondHalf());
         }
-        try tab.refilter(self.gpa, if (tab.selected()) |sel| sel.uuid else null);
+        try tab.rebuild(self.gpa, tab.selectedUuid());
     }
 
     fn onNormalKey(self: *App, key: vaxis.Key) !void {
@@ -447,17 +494,22 @@ pub const App = struct {
         } else if (key.matches('?', .{})) {
             self.mode = .help;
         } else if (key.matches('j', .{}) or key.matches(Key.down, .{})) {
-            if (tab) |t| self.move(t, 1);
+            if (tab) |t| t.moveBy(1);
         } else if (key.matches('k', .{}) or key.matches(Key.up, .{})) {
-            if (tab) |t| self.move(t, -1);
+            if (tab) |t| t.moveBy(-1);
         } else if (key.matches('d', .{ .ctrl = true }) or key.matches(Key.page_down, .{})) {
-            if (tab) |t| self.move(t, 10);
+            if (tab) |t| t.moveBy(10);
         } else if (key.matches('u', .{ .ctrl = true }) or key.matches(Key.page_up, .{})) {
-            if (tab) |t| self.move(t, -10);
+            if (tab) |t| t.moveBy(-10);
         } else if (key.matches('g', .{}) or key.matches(Key.home, .{})) {
-            if (tab) |t| t.cursor = 0;
+            if (tab) |t| t.cursor = t.firstIssueRow() orelse 0;
         } else if (key.matches('G', .{}) or key.matches(Key.end, .{})) {
-            if (tab) |t| t.cursor = t.visible.items.len -| 1;
+            if (tab) |t| t.cursor = t.lastIssueRow() orelse 0;
+        } else if (key.matches('s', .{})) {
+            if (tab) |t| {
+                t.sort_by = t.sort_by.next();
+                try t.rebuild(self.gpa, t.selectedUuid());
+            }
         } else if (key.matches(']', .{}) or key.matches(Key.tab, .{}) or key.matches('l', .{}) or key.matches(Key.right, .{})) {
             self.switchTab(1);
         } else if (key.matches('[', .{}) or key.matches(Key.tab, .{ .shift = true }) or key.matches('h', .{}) or key.matches(Key.left, .{})) {
@@ -475,7 +527,7 @@ pub const App = struct {
         } else if (key.matches(Key.escape, .{})) {
             if (tab) |t| {
                 t.filter.clearRetainingCapacity();
-                try t.refilter(self.gpa, if (t.selected()) |sel| sel.uuid else null);
+                try t.rebuild(self.gpa, t.selectedUuid());
             }
         } else if (digit(key)) |n| {
             if (n >= 1 and n <= self.tabs.items.len) self.active = n - 1;
@@ -491,14 +543,6 @@ pub const App = struct {
             if (key.matches('0' + n, .{})) return n;
         }
         return null;
-    }
-
-    fn move(self: *App, tab: *Tab, delta: isize) void {
-        _ = self;
-        const len = tab.visible.items.len;
-        if (len == 0) return;
-        const next = @as(isize, @intCast(tab.cursor)) + delta;
-        tab.cursor = @intCast(std.math.clamp(next, 0, @as(isize, @intCast(len - 1))));
     }
 
     fn switchTab(self: *App, delta: isize) void {
@@ -569,6 +613,27 @@ fn lastLine(text: []const u8) ?[]const u8 {
 test lastLine {
     try std.testing.expectEqualStrings("boom", lastLine("ok\nboom\n\n").?);
     try std.testing.expectEqual(@as(?[]const u8, null), lastLine("  \n"));
+}
+
+test "moving the selection skips group headers and stops at the ends" {
+    const gpa = std.testing.allocator;
+    var tab: Tab = .{ .spec = .{ .label = "t", .source = .my_issues }, .sort_by = .milestone };
+    defer tab.rows.deinit(gpa);
+    const h: sort.Row = .{ .header = .{ .project = "", .milestone = null, .count = 0 } };
+    // [H] 0 1 [H] 2
+    try tab.rows.appendSlice(gpa, &.{ h, .{ .issue = 0 }, .{ .issue = 1 }, h, .{ .issue = 2 } });
+
+    tab.cursor = tab.firstIssueRow().?;
+    try std.testing.expectEqual(@as(usize, 1), tab.cursor);
+    tab.moveBy(-1); // nothing above but a header
+    try std.testing.expectEqual(@as(usize, 1), tab.cursor);
+    tab.moveBy(2); // 1 -> 2 -> (skip header) 4
+    try std.testing.expectEqual(@as(usize, 4), tab.cursor);
+    tab.moveBy(10);
+    try std.testing.expectEqual(@as(usize, 4), tab.cursor);
+    tab.moveBy(-1);
+    try std.testing.expectEqual(@as(usize, 2), tab.cursor);
+    try std.testing.expectEqual(@as(usize, 4), tab.lastIssueRow().?);
 }
 
 test sourceEql {

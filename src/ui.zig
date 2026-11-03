@@ -6,6 +6,7 @@ const vaxis = @import("vaxis");
 const model = @import("model.zig");
 const app_mod = @import("app.zig");
 const config = @import("config.zig");
+const sort = @import("sort.zig");
 const App = app_mod.App;
 const Tab = app_mod.Tab;
 const Window = vaxis.Window;
@@ -44,13 +45,15 @@ fn priorityText(p: u8) struct { []const u8, Style } {
 /// that goes away when the function returns.
 const Frame = struct {
     arena: std.mem.Allocator,
+    now: i64,
     fn fmt(self: Frame, comptime f: []const u8, args: anytype) []const u8 {
         return std.fmt.allocPrint(self.arena, f, args) catch "";
     }
 };
 
-pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator) void {
-    const frame: Frame = .{ .arena = frame_arena };
+/// `now` is the current time in seconds since the epoch (for SLA countdowns).
+pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) void {
+    const frame: Frame = .{ .arena = frame_arena, .now = now };
     win.clear();
     win.hideCursor();
     if (win.height < 4 or win.width < 20) return;
@@ -90,7 +93,7 @@ fn countText(t: *const Tab, frame: Frame) []const u8 {
             const total = t.issues().len;
             const plus: []const u8 = if (t.capped()) "+" else "";
             if (t.filter.items.len > 0)
-                break :blk frame.fmt("{d}/{d}{s}", .{ t.visible.items.len, total, plus });
+                break :blk frame.fmt("{d}/{d}{s}", .{ t.match_count, total, plus });
             break :blk frame.fmt("{d}{s}", .{ total, plus });
         },
     };
@@ -133,7 +136,7 @@ fn drawList(t: *Tab, win: Window, frame: Frame) void {
         _ = win.printSegment(.{ .text = "  Loading…", .style = dim }, .{ .row_offset = 1 });
         return;
     }
-    if (t.visible.items.len == 0) {
+    if (t.match_count == 0) {
         const msg = if (issues.len == 0) "  No issues." else frame.fmt("  No issues match \"{s}\".", .{t.filter.items});
         _ = win.printSegment(.{ .text = msg, .style = dim }, .{ .row_offset = 1 });
         return;
@@ -150,18 +153,33 @@ fn drawList(t: *Tab, win: Window, frame: Frame) void {
 
     _ = win.printSegment(.{ .text = frame.fmt("  {[0]s:<[1]}  {[2]s}", .{ "ID", id_w, "Title" }), .style = dim }, .{ .wrap = .none });
     _ = win.printSegment(.{ .text = "Status", .style = dim }, .{ .col_offset = 2 + id_w + gap + title_w + gap, .wrap = .none });
+    // Which sort is active, right-aligned over the title column.
+    const sort_label = frame.fmt("sort: {s} (s)", .{t.sort_by.label()});
+    const sort_col = (2 + id_w + gap + title_w) -| @as(u16, @intCast(sort_label.len));
+    _ = win.printSegment(.{ .text = sort_label, .style = dim }, .{ .col_offset = sort_col, .wrap = .none });
+    // Views can mix projects, so their milestone headers name the project too.
+    const show_project = t.spec.source != .project;
 
     // Keep the cursor inside the visible rows.
     const rows: usize = win.height -| 1;
     if (rows == 0) return;
     if (t.cursor < t.scroll) t.scroll = t.cursor;
     if (t.cursor >= t.scroll + rows) t.scroll = t.cursor + 1 - rows;
-    t.scroll = @min(t.scroll, t.visible.items.len -| rows);
+    // When the first issue is selected, also show the group header above it.
+    if (t.cursor == t.scroll and t.scroll > 0 and t.rows.items[t.scroll - 1] == .header) t.scroll -= 1;
+    t.scroll = @min(t.scroll, t.rows.items.len -| rows);
 
-    const end = @min(t.visible.items.len, t.scroll + rows);
-    for (t.visible.items[t.scroll..end], t.scroll..) |idx, pos| {
-        const issue = issues[idx];
+    const end = @min(t.rows.items.len, t.scroll + rows);
+    for (t.rows.items[t.scroll..end], t.scroll..) |entry, pos| {
         const row: u16 = @intCast(pos - t.scroll + 1);
+        const idx = switch (entry) {
+            .issue => |i| i,
+            .header => |h| {
+                drawGroupHeader(win.child(.{ .y_off = row, .height = 1 }), h, show_project, frame);
+                continue;
+            },
+        };
+        const issue = issues[idx];
         const is_sel = pos == t.cursor;
         const line = win.child(.{ .y_off = row, .height = 1 });
         if (is_sel) line.fill(.{ .style = .{ .bg = sel_bg } });
@@ -186,6 +204,20 @@ fn drawList(t: *Tab, win: Window, frame: Frame) void {
     }
 }
 
+fn drawGroupHeader(line: Window, h: sort.Header, show_project: bool, frame: Frame) void {
+    const name = h.milestone orelse "No milestone";
+    const text = if (show_project and h.project.len > 0 and h.milestone != null)
+        frame.fmt("── {s} · {s} ({d}) ", .{ h.project, name, h.count })
+    else
+        frame.fmt("── {s} ({d}) ", .{ name, h.count });
+    const res = line.printSegment(.{ .text = text, .style = .{ .fg = accent, .bold = true } }, .{ .col_offset = 2, .wrap = .none });
+    // Rule out to the edge.
+    var col = res.col;
+    while (col < line.width) : (col += 1) {
+        line.writeCell(col, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = dim });
+    }
+}
+
 fn drawPreview(issue: model.Issue, pane: Window, frame: Frame) void {
     const win = pane.child(.{ .x_off = 2, .width = pane.width -| 3 });
     var row: u16 = 0;
@@ -199,12 +231,14 @@ fn drawPreview(issue: model.Issue, pane: Window, frame: Frame) void {
         .{ "Team", issue.team, .{} },
         .{ "Project", if (issue.project.len > 0) issue.project else "—", .{} },
         .{ "Cycle", if (issue.cycle.len > 0) issue.cycle else "—", .{} },
+        .{ "Milestone", if (issue.milestone) |m| m.name else "—", .{} },
+        slaField(issue, frame),
         .{ "Branch", issue.branch, .{} },
     };
     for (fields) |f| {
         if (row >= win.height) return;
         _ = win.printSegment(.{ .text = f[0], .style = dim }, .{ .row_offset = row, .wrap = .none });
-        _ = win.child(.{ .x_off = 9 }).printSegment(.{ .text = f[1], .style = f[2] }, .{ .row_offset = row, .wrap = .none });
+        _ = win.child(.{ .x_off = 11 }).printSegment(.{ .text = f[1], .style = f[2] }, .{ .row_offset = row, .wrap = .none });
         row += 1;
     }
     row += 1;
@@ -263,6 +297,7 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
     }.put;
     for (app.cfg.actions) |a| hint(win, &col, frame, a.key, a.name, key_style);
     hint(win, &col, frame, "/", "filter", key_style);
+    hint(win, &col, frame, "s", "sort", key_style);
     hint(win, &col, frame, "p", "preview", key_style);
     hint(win, &col, frame, "?", "help", key_style);
 }
@@ -276,6 +311,7 @@ fn drawHelp(app: *App, win: Window) void {
         .{ "1-9", "jump to tab" },
         .{ "/", "filter this tab (enter keeps, esc clears)" },
         .{ "esc", "clear filter" },
+        .{ "s", "next sort: Linear, SLA, milestone, priority, updated" },
         .{ "p", "toggle preview" },
         .{ "r", "refresh this tab" },
         .{ "?", "this help" },
@@ -312,4 +348,10 @@ fn drawHelp(app: *App, win: Window) void {
 fn helpRow(box: Window, row: u16, key: []const u8, desc: []const u8) void {
     _ = box.printSegment(.{ .text = key, .style = .{ .fg = accent } }, .{ .row_offset = row, .col_offset = 2, .wrap = .none });
     _ = box.printSegment(.{ .text = desc }, .{ .row_offset = row, .col_offset = 16, .wrap = .none });
+}
+
+fn slaField(issue: model.Issue, frame: Frame) struct { []const u8, []const u8, Style } {
+    const buf = frame.arena.alloc(u8, 64) catch return .{ "SLA", "—", .{} };
+    const sla = sort.slaText(buf, issue.sla_breaches_at, frame.now) orelse return .{ "SLA", "—", .{} };
+    return .{ "SLA", sla.text, if (sla.urgent) err_style else .{} };
 }

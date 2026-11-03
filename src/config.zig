@@ -3,6 +3,7 @@
 const std = @import("std");
 const Action = @import("action.zig").Action;
 const action = @import("action.zig");
+const SortBy = @import("model.zig").SortBy;
 
 /// The shape of config.zon. Every field has a default, so an empty `.{}`
 /// (or no file at all) is a valid config.
@@ -20,6 +21,16 @@ pub const File = struct {
     order: []const []const u8 = &.{},
     /// Tab names (or ids) to hide.
     hide: []const []const u8 = &.{},
+    /// Starting sort for particular tabs. Project tabs otherwise start
+    /// grouped by milestone; everything else in Linear's order.
+    sort: []const SortRule = &.{},
+};
+
+pub const SortRule = struct {
+    /// Tab name or id.
+    tab: []const u8,
+    /// .linear, .sla, .milestone, .priority or .updated
+    by: SortBy,
 };
 
 pub const TabEntry = struct {
@@ -44,7 +55,7 @@ pub const default_actions = [_]Action{
 };
 
 /// Keys the app itself uses. Actions can't take these.
-pub const reserved_keys = "jkhlgG[]123456789pr/q?";
+pub const reserved_keys = "jkhlgG[]123456789prs/q?";
 
 pub const Result = union(enum) {
     ok: Config,
@@ -222,6 +233,15 @@ test "unknown field is an error, not silently ignored" {
     defer arena.deinit();
     const r = try parseTest(&arena, ".{ .acions = .{} }");
     try testing.expect(r == .err);
+}
+
+test "sort rules parse; an unknown sort is an error" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ok = (try parseTest(&arena, ".{ .sort = .{ .{ .tab = \"Unblocked Triage\", .by = .sla } } }")).ok;
+    try testing.expectEqual(SortBy.sla, ok.file.sort[0].by);
+    const bad = try parseTest(&arena, ".{ .sort = .{ .{ .tab = \"x\", .by = .soonest } } }");
+    try testing.expect(bad == .err);
 }
 
 test extractId {

@@ -37,6 +37,46 @@ pub const Issue = struct {
     /// 0 = none, 1 = urgent, 2 = high, 3 = medium, 4 = low (Linear's scale).
     priority: u8 = 0,
     description: []const u8 = "",
+    /// When the SLA runs out, as Linear's ISO-8601 UTC string
+    /// ("2026-11-06T13:02:09.878Z"); "" when there's no SLA. Strings in this
+    /// one format sort in time order, so they're compared as text.
+    sla_breaches_at: []const u8 = "",
+    /// ISO-8601 UTC, like `sla_breaches_at`.
+    updated_at: []const u8 = "",
+    /// The project milestone, if the issue has one.
+    milestone: ?Milestone = null,
+};
+
+pub const Milestone = struct {
+    name: []const u8,
+    /// Position within its project (Linear's `sortOrder`, ascending).
+    order: f64,
+};
+
+/// How a tab's list is ordered. `s` cycles through these in declaration order.
+pub const SortBy = enum {
+    /// Whatever order Linear returned.
+    linear,
+    sla,
+    /// Grouped under a header row per milestone.
+    milestone,
+    priority,
+    updated,
+
+    pub fn next(self: SortBy) SortBy {
+        const all = std.enums.values(SortBy);
+        return all[(@intFromEnum(self) + 1) % all.len];
+    }
+
+    pub fn label(self: SortBy) []const u8 {
+        return switch (self) {
+            .linear => "Linear order",
+            .sla => "SLA",
+            .milestone => "milestone",
+            .priority => "priority",
+            .updated => "recently updated",
+        };
+    }
 };
 
 /// Where a tab's issues come from.
@@ -45,6 +85,11 @@ pub const Source = union(enum) {
     view: []const u8,
     project: []const u8,
 };
+
+test "SortBy.next wraps around" {
+    try std.testing.expectEqual(SortBy.sla, SortBy.linear.next());
+    try std.testing.expectEqual(SortBy.linear, SortBy.updated.next());
+}
 
 test "StateType.parse falls back to unknown" {
     try std.testing.expectEqual(StateType.started, StateType.parse("started"));

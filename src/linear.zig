@@ -23,9 +23,11 @@ const issue_fields =
     \\pageInfo { hasNextPage endCursor }
     \\nodes {
     \\  id identifier title url branchName priority description
+    \\  slaBreachesAt updatedAt
     \\  state { name type }
     \\  team { key }
     \\  project { name }
+    \\  projectMilestone { name sortOrder }
     \\  cycle { number name }
     \\}
 ;
@@ -76,9 +78,12 @@ const IssueNode = struct {
     branchName: []const u8,
     priority: f64 = 0,
     description: ?[]const u8 = null,
+    slaBreachesAt: ?[]const u8 = null,
+    updatedAt: []const u8 = "",
     state: struct { name: []const u8, type: []const u8 },
     team: struct { key: []const u8 },
     project: ?struct { name: []const u8 } = null,
+    projectMilestone: ?struct { name: []const u8, sortOrder: f64 } = null,
     cycle: ?struct { number: f64, name: ?[]const u8 = null } = null,
 };
 
@@ -186,6 +191,9 @@ pub fn decodePage(arena: std.mem.Allocator, source: model.Source, body: []const 
             .state_type = .parse(n.state.type),
             .priority = @intFromFloat(std.math.clamp(n.priority, 0, 4)),
             .description = n.description orelse "",
+            .sla_breaches_at = n.slaBreachesAt orelse "",
+            .updated_at = n.updatedAt,
+            .milestone = if (n.projectMilestone) |m| .{ .name = m.name, .order = m.sortOrder } else null,
         };
     }
     return .{
@@ -396,7 +404,9 @@ const view_page_fixture =
     \\  {"id":"u2","identifier":"PMS-11581","title":"Room number missing","url":"https://linear.app/x/issue/PMS-11581",
     \\   "branchName":"drew/pms-11581-room","priority":0,"description":null,
     \\   "state":{"name":"In Progress","type":"started"},"team":{"key":"PMS"},
-    \\   "project":{"name":"RMS"},"cycle":{"number":48,"name":null},"extraField":"ignored"}
+    \\   "project":{"name":"RMS"},"cycle":{"number":48,"name":null},"extraField":"ignored",
+    \\   "slaBreachesAt":"2026-11-06T13:02:09.878Z","updatedAt":"2026-11-02T10:00:00.000Z",
+    \\   "projectMilestone":{"name":"QA / Testing","sortOrder":1941}}
     \\ ]}}}}
 ;
 
@@ -420,6 +430,11 @@ test "decodePage flattens issue nodes" {
     try testing.expectEqualStrings("RMS", b.project);
     try testing.expectEqualStrings("Cycle 48", b.cycle);
     try testing.expectEqualStrings("", b.description);
+    try testing.expectEqualStrings("2026-11-06T13:02:09.878Z", b.sla_breaches_at);
+    try testing.expectEqualStrings("QA / Testing", b.milestone.?.name);
+    try testing.expectEqual(@as(f64, 1941), b.milestone.?.order);
+    try testing.expectEqualStrings("", a.sla_breaches_at);
+    try testing.expectEqual(@as(?model.Milestone, null), a.milestone);
 }
 
 test "decodePage reports GraphQL errors and missing views" {

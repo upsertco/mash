@@ -154,7 +154,8 @@ fn runTui(init: std.process.Init, client: *linear.Client, cfg: config.Config) !v
             }
         }
         _ = frame_arena.reset(.retain_capacity);
-        ui.draw(&app, vx.window(), frame_arena.allocator());
+        const now: i64 = @intCast(@divFloor(std.Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s));
+        ui.draw(&app, vx.window(), frame_arena.allocator(), now);
         try vx.render(writer);
         try writer.flush();
     }
@@ -169,6 +170,7 @@ test {
     _ = @import("linear.zig");
     _ = @import("app.zig");
     _ = @import("ui.zig");
+    _ = @import("sort.zig");
 }
 
 test "sample config parses" {
