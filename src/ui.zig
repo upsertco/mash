@@ -7,6 +7,7 @@ const model = @import("model.zig");
 const app_mod = @import("app.zig");
 const config = @import("config.zig");
 const sort = @import("sort.zig");
+const preview = @import("preview.zig");
 const App = app_mod.App;
 const Tab = app_mod.Tab;
 const Window = vaxis.Window;
@@ -52,11 +53,13 @@ const Frame = struct {
 };
 
 /// `now` is the current time in seconds since the epoch (for SLA countdowns).
-pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) void {
+/// Returns image URLs the preview wants that haven't been fetched yet.
+pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) []const []const u8 {
     const frame: Frame = .{ .arena = frame_arena, .now = now };
     win.clear();
     win.hideCursor();
-    if (win.height < 4 or win.width < 20) return;
+    app.preview_area = null;
+    if (win.height < 4 or win.width < 20) return &.{};
 
     drawTabBar(app, win.child(.{ .height = 1 }), frame);
 
@@ -67,6 +70,7 @@ pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) vo
     const preview_w: u16 = if (app.show_preview and win.width >= 90) @max(36, win.width * 2 / 5) else 0;
     const list_win = body.child(.{ .width = body.width - preview_w });
 
+    var wanted: []const []const u8 = &.{};
     if (tab) |t| {
         drawList(t, list_win, frame);
         if (preview_w > 0) {
@@ -75,7 +79,7 @@ pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) vo
                 .width = preview_w,
                 .border = .{ .where = .left, .style = dim },
             });
-            if (t.selected()) |issue| drawPreview(issue, pane, frame);
+            if (t.selected()) |issue| wanted = drawPreview(app, issue, pane, frame);
         }
     } else {
         _ = list_win.printSegment(.{ .text = "  Loading tabs…", .style = dim }, .{ .row_offset = 1 });
@@ -83,6 +87,47 @@ pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) vo
 
     drawFooter(app, footer, frame);
     if (app.mode == .help) drawHelp(app, win);
+    return wanted;
+}
+
+fn drawPreview(app: *App, issue: model.Issue, pane: Window, frame: Frame) []const []const u8 {
+    // A different issue starts at the top.
+    if (!std.mem.eql(u8, app.preview_uuid.items, issue.uuid)) {
+        app.preview_uuid.clearRetainingCapacity();
+        app.preview_uuid.appendSlice(app.gpa, issue.uuid) catch {};
+        app.preview_scroll = 0;
+    }
+    const content = pane.child(.{ .x_off = 1, .width = pane.width -| 2 });
+    var out = preview.draw(content, .{
+        .issue = issue,
+        .scroll = app.preview_scroll,
+        .now = frame.now,
+        .images = &app.images,
+        .graphics = app.graphics,
+        .arena = frame.arena,
+    });
+    // Don't scroll past the end. Clamping changes what's on screen, so
+    // draw again (rare: only right after the content got shorter).
+    const max_scroll = out.total_rows -| content.height;
+    if (app.preview_scroll > max_scroll) {
+        app.preview_scroll = max_scroll;
+        content.clear();
+        out = preview.draw(content, .{
+            .issue = issue,
+            .scroll = app.preview_scroll,
+            .now = frame.now,
+            .images = &app.images,
+            .graphics = app.graphics,
+            .arena = frame.arena,
+        });
+    }
+    app.preview_area = .{ .col = @intCast(content.x_off), .height = content.height };
+
+    if (app.preview_scroll > 0)
+        _ = content.printSegment(.{ .text = " ↑ ", .style = .{ .fg = .{ .index = 0 }, .bg = .{ .index = 244 } } }, .{ .col_offset = content.width -| 3, .wrap = .none });
+    if (out.total_rows > app.preview_scroll + content.height)
+        _ = content.printSegment(.{ .text = " ↓ more ", .style = .{ .fg = .{ .index = 0 }, .bg = .{ .index = 244 } } }, .{ .row_offset = content.height -| 1, .col_offset = content.width -| 8, .wrap = .none });
+    return out.wanted;
 }
 
 fn countText(t: *const Tab, frame: Frame) []const u8 {
@@ -218,55 +263,6 @@ fn drawGroupHeader(line: Window, h: sort.Header, show_project: bool, frame: Fram
     }
 }
 
-fn drawPreview(issue: model.Issue, pane: Window, frame: Frame) void {
-    const win = pane.child(.{ .x_off = 2, .width = pane.width -| 3 });
-    var row: u16 = 0;
-    _ = win.printSegment(.{ .text = issue.identifier, .style = .{ .fg = accent, .bold = true } }, .{ .row_offset = row, .wrap = .none });
-    row += 1;
-    const title = win.printSegment(.{ .text = issue.title, .style = .{ .bold = true } }, .{ .row_offset = row, .wrap = .word });
-    row = title.row + 2;
-
-    const fields = [_]struct { []const u8, []const u8, Style }{
-        .{ "Status", issue.status, stateStyle(issue.state_type) },
-        .{ "Team", issue.team, .{} },
-        .{ "Project", if (issue.project.len > 0) issue.project else "—", .{} },
-        .{ "Cycle", if (issue.cycle.len > 0) issue.cycle else "—", .{} },
-        .{ "Milestone", if (issue.milestone) |m| m.name else "—", .{} },
-        slaField(issue, frame),
-        .{ "Branch", issue.branch, .{} },
-    };
-    for (fields) |f| {
-        if (row >= win.height) return;
-        _ = win.printSegment(.{ .text = f[0], .style = dim }, .{ .row_offset = row, .wrap = .none });
-        _ = win.child(.{ .x_off = 11 }).printSegment(.{ .text = f[1], .style = f[2] }, .{ .row_offset = row, .wrap = .none });
-        row += 1;
-    }
-    row += 1;
-    if (row >= win.height or issue.description.len == 0) return;
-    _ = win.child(.{ .y_off = row }).printSegment(.{ .text = descriptionText(issue.description, frame), .style = .{ .fg = .{ .index = 250 } } }, .{ .wrap = .word });
-}
-
-/// Light cleanup so raw markdown reads OK in a terminal: drop heading
-/// markers, bold markers, and image lines.
-fn descriptionText(md: []const u8, frame: Frame) []const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    var lines = std.mem.splitScalar(u8, md, '\n');
-    while (lines.next()) |raw| {
-        var line = std.mem.trimEnd(u8, raw, "\r");
-        if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "![")) continue;
-        line = std.mem.trimStart(u8, line, "#");
-        line = std.mem.trimStart(u8, line, " ");
-        var rest = line;
-        while (std.mem.indexOf(u8, rest, "**")) |i| {
-            out.appendSlice(frame.arena, rest[0..i]) catch return md;
-            rest = rest[i + 2 ..];
-        }
-        out.appendSlice(frame.arena, rest) catch return md;
-        out.append(frame.arena, '\n') catch return md;
-    }
-    return out.items;
-}
-
 fn drawFooter(app: *App, win: Window, frame: Frame) void {
     if (app.mode == .filter) {
         _ = win.printSegment(.{ .text = "/", .style = .{ .fg = accent, .bold = true } }, .{ .wrap = .none });
@@ -305,7 +301,8 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
 fn drawHelp(app: *App, win: Window) void {
     const core = [_][2][]const u8{
         .{ "j/k ↑/↓", "move" },
-        .{ "ctrl-d/u", "page down / up" },
+        .{ "pgdn/pgup", "page the list down / up" },
+        .{ "ctrl-d/u", "scroll the preview (or wheel over it)" },
         .{ "g / G", "top / bottom" },
         .{ "[ ] h l tab", "previous / next tab" },
         .{ "1-9", "jump to tab" },
@@ -348,10 +345,4 @@ fn drawHelp(app: *App, win: Window) void {
 fn helpRow(box: Window, row: u16, key: []const u8, desc: []const u8) void {
     _ = box.printSegment(.{ .text = key, .style = .{ .fg = accent } }, .{ .row_offset = row, .col_offset = 2, .wrap = .none });
     _ = box.printSegment(.{ .text = desc }, .{ .row_offset = row, .col_offset = 16, .wrap = .none });
-}
-
-fn slaField(issue: model.Issue, frame: Frame) struct { []const u8, []const u8, Style } {
-    const buf = frame.arena.alloc(u8, 64) catch return .{ "SLA", "—", .{} };
-    const sla = sort.slaText(buf, issue.sla_breaches_at, frame.now) orelse return .{ "SLA", "—", .{} };
-    return .{ "SLA", sla.text, if (sla.urgent) err_style else .{} };
 }

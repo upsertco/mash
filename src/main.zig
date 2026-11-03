@@ -78,7 +78,7 @@ pub fn main(init: std.process.Init) !u8 {
 
     var client: linear.Client = .init(gpa, io, api_key);
     defer client.deinit();
-    client.resolve();
+    client.prepare();
 
     if (list_mode) return listTabs(arena, &client, cfg, stdout);
     try runTui(init, &client, cfg);
@@ -130,6 +130,8 @@ fn runTui(init: std.process.Init, client: *linear.Client, cfg: config.Config) !v
     defer loop.stop();
 
     try vx.enterAltScreen(writer);
+    // Mouse reporting, for the scroll wheel. (Hold Shift to select text.)
+    try vx.setMouseMode(writer, true);
     try writer.flush();
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
 
@@ -137,6 +139,9 @@ fn runTui(init: std.process.Init, client: *linear.Client, cfg: config.Config) !v
     // reverse): background tasks are stopped while the loop still exists.
     var app: app_mod.App = .init(gpa, init.arena.allocator(), io, init.environ_map, client, &loop, cfg);
     defer app.deinit();
+    app.vx = &vx;
+    app.tty = writer;
+    app.graphics = vx.caps.kitty_graphics;
     try app.start();
 
     // Memory for text formatted while drawing one frame; reset every frame.
@@ -155,7 +160,8 @@ fn runTui(init: std.process.Init, client: *linear.Client, cfg: config.Config) !v
         }
         _ = frame_arena.reset(.retain_capacity);
         const now: i64 = @intCast(@divFloor(std.Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s));
-        ui.draw(&app, vx.window(), frame_arena.allocator(), now);
+        const wanted = ui.draw(&app, vx.window(), frame_arena.allocator(), now);
+        app.fetchImages(wanted);
         try vx.render(writer);
         try writer.flush();
     }
@@ -171,6 +177,9 @@ test {
     _ = @import("app.zig");
     _ = @import("ui.zig");
     _ = @import("sort.zig");
+    _ = @import("markdown.zig");
+    _ = @import("preview.zig");
+    _ = @import("images.zig");
 }
 
 test "sample config parses" {

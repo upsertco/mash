@@ -14,13 +14,30 @@ const tabs = @import("tabs.zig");
 const action = @import("action.zig");
 const filter = @import("filter.zig");
 const sort = @import("sort.zig");
+const preview = @import("preview.zig");
+const images = @import("images.zig");
 
 pub const Event = union(enum) {
     key_press: vaxis.Key,
+    mouse: vaxis.Mouse,
     winsize: vaxis.Winsize,
     fetched: *FetchResult,
     action_done: *ActionResult,
+    image_done: *ImageResult,
     status_timeout: u32,
+};
+
+/// A downloaded image, ready to send to the terminal (or why it failed).
+pub const ImageResult = struct {
+    /// Key into `App.images` (owned by the cache, not by this result).
+    url: []const u8,
+    /// gpa-owned; null when the download or decode failed.
+    image: ?images.Encoded,
+
+    fn destroy(self: *ImageResult, gpa: std.mem.Allocator) void {
+        if (self.image) |img| gpa.free(img.base64);
+        gpa.destroy(self);
+    }
 };
 
 pub const Loop = vaxis.Loop(Event);
@@ -191,6 +208,22 @@ pub const App = struct {
     favorites_failed: bool = false,
     quit: bool = false,
 
+    /// Rows the preview is scrolled down. Reset when the selection changes.
+    preview_scroll: u16 = 0,
+    /// The issue the preview last showed (gpa-owned copy of its uuid).
+    preview_uuid: std.ArrayList(u8) = .empty,
+    /// Where the preview was last drawn, for mouse-wheel hit testing and
+    /// half-page scrolling. null when hidden.
+    preview_area: ?struct { col: u16, height: u16 } = null,
+
+    /// Images by URL (keys are gpa-owned).
+    images: preview.ImageCache = .empty,
+    /// Set by main once the terminal says it supports kitty graphics.
+    graphics: bool = false,
+    /// For sending images to the terminal; set by main.
+    vx: ?*vaxis.Vaxis = null,
+    tty: ?*std.Io.Writer = null,
+
     pub fn init(
         gpa: std.mem.Allocator,
         arena: std.mem.Allocator,
@@ -231,6 +264,17 @@ pub const App = struct {
         self.tabs.deinit(self.gpa);
         self.input.deinit();
         self.status.text.deinit(self.gpa);
+        self.preview_uuid.deinit(self.gpa);
+
+        var it = self.images.iterator();
+        while (it.next()) |e| {
+            // Free the terminal's copy too, or it keeps the pixels around.
+            if (e.value_ptr.* == .ready) if (self.vx) |vx| if (self.tty) |tty|
+                vx.freeImage(tty, e.value_ptr.ready.id);
+            self.gpa.free(e.key_ptr.*);
+        }
+        self.images.deinit(self.gpa);
+        if (self.tty) |tty| tty.flush() catch {};
     }
 
     fn discard(self: *App, ev: Event) void {
@@ -240,7 +284,67 @@ pub const App = struct {
                 self.gpa.free(r.message);
                 self.gpa.destroy(r);
             },
+            .image_done => |r| r.destroy(self.gpa),
             else => {},
+        }
+    }
+
+    // ------------------------------------------------------------ images
+
+    /// Start downloading any of `urls` not already cached.
+    pub fn fetchImages(self: *App, urls: []const []const u8) void {
+        if (!self.graphics) return;
+        for (urls) |url| {
+            if (self.images.contains(url)) continue;
+            const key = self.gpa.dupe(u8, url) catch return;
+            self.images.put(self.gpa, key, .loading) catch {
+                self.gpa.free(key);
+                return;
+            };
+            self.spawn(imageTask, .{ self, key });
+        }
+    }
+
+    fn imageTask(self: *App, url: []const u8) void {
+        const res = self.gpa.create(ImageResult) catch return;
+        res.* = .{ .url = url, .image = null };
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        if (self.client.download(arena.allocator(), url, images.max_bytes)) |bytes| {
+            res.image = images.encode(self.gpa, bytes) catch null;
+        } else |_| {}
+        self.loop.postEvent(.{ .image_done = res }) catch res.destroy(self.gpa);
+    }
+
+    fn onImage(self: *App, res: *ImageResult) void {
+        defer res.destroy(self.gpa);
+        const entry = self.images.getPtr(res.url) orelse return;
+        entry.* = .failed;
+        const img = res.image orelse return;
+        const vx = self.vx orelse return;
+        const tty = self.tty orelse return;
+        entry.* = .{ .ready = vx.transmitPreEncodedImage(tty, img.base64, img.width, img.height, .png) catch return };
+    }
+
+    // ------------------------------------------------------------ preview scrolling
+
+    fn scrollPreview(self: *App, delta: i32) void {
+        const next = @as(i32, self.preview_scroll) + delta;
+        // The upper bound is clamped when drawing, once the content height is known.
+        self.preview_scroll = @intCast(std.math.clamp(next, 0, std.math.maxInt(u16)));
+    }
+
+    fn onMouse(self: *App, m: vaxis.Mouse) void {
+        const step: i32 = switch (m.button) {
+            .wheel_up => -3,
+            .wheel_down => 3,
+            else => return,
+        };
+        const over_preview = if (self.preview_area) |a| m.col >= 0 and @as(u16, @intCast(m.col)) >= a.col else false;
+        if (over_preview) {
+            self.scrollPreview(step);
+        } else if (self.activeTab()) |t| {
+            t.moveBy(if (step > 0) 1 else -1);
         }
     }
 
@@ -355,6 +459,8 @@ pub const App = struct {
             .status_timeout => |id| if (id == self.status.id and self.status.kind == .ok) {
                 self.status.kind = .none;
             },
+            .mouse => |m| self.onMouse(m),
+            .image_done => |res| self.onImage(res),
             .winsize => {}, // handled in main, which owns the screen
         }
     }
@@ -497,9 +603,17 @@ pub const App = struct {
             if (tab) |t| t.moveBy(1);
         } else if (key.matches('k', .{}) or key.matches(Key.up, .{})) {
             if (tab) |t| t.moveBy(-1);
-        } else if (key.matches('d', .{ .ctrl = true }) or key.matches(Key.page_down, .{})) {
+        } else if (key.matches('d', .{ .ctrl = true }) or key.matches('u', .{ .ctrl = true })) {
+            // Half a page of the preview, like gh-dash. With the preview
+            // hidden, page the list instead.
+            const down = key.matches('d', .{ .ctrl = true });
+            if (self.preview_area) |a| {
+                const half: i32 = @max(1, a.height / 2);
+                self.scrollPreview(if (down) half else -half);
+            } else if (tab) |t| t.moveBy(if (down) 10 else -10);
+        } else if (key.matches(Key.page_down, .{})) {
             if (tab) |t| t.moveBy(10);
-        } else if (key.matches('u', .{ .ctrl = true }) or key.matches(Key.page_up, .{})) {
+        } else if (key.matches(Key.page_up, .{})) {
             if (tab) |t| t.moveBy(-10);
         } else if (key.matches('g', .{}) or key.matches(Key.home, .{})) {
             if (tab) |t| t.cursor = t.firstIssueRow() orelse 0;

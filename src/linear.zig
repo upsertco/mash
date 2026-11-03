@@ -10,6 +10,8 @@ const tabs = @import("tabs.zig");
 const Issue = model.Issue;
 
 pub const host = "api.linear.app";
+/// Where Linear stores images and attachments; needs the API key too.
+pub const uploads_host = "uploads.linear.app";
 pub const endpoint = "https://" ++ host ++ "/graphql";
 
 /// Issues per tab. Linear pages at most 250 per request, but smaller pages
@@ -221,82 +223,130 @@ fn notFound(diag: *Diagnostic) error{NotFound} {
 pub const Client = struct {
     http: std.http.Client,
     api_key: []const u8,
-    /// An IPv4 address for api.linear.app, filled in by `resolve`. See there.
-    ipv4: ?[]const u8 = null,
-    ipv4_buf: [16]u8 = undefined,
+    /// IPv4 address per host, looked up on first use. See `ipv4For`.
+    /// Keys and values are owned by `http.allocator`.
+    ipv4_cache: std.StringHashMapUnmanaged([]const u8) = .empty,
+    ipv4_lock: std.Io.Mutex = .init,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, api_key: []const u8) Client {
         return .{ .http = .{ .allocator = gpa, .io = io }, .api_key = api_key };
     }
 
     pub fn deinit(self: *Client) void {
+        var it = self.ipv4_cache.iterator();
+        while (it.next()) |e| {
+            self.http.allocator.free(e.key_ptr.*);
+            self.http.allocator.free(e.value_ptr.*);
+        }
+        self.ipv4_cache.deinit(self.http.allocator);
         self.http.deinit();
     }
 
-    /// Look up an IPv4 address for Linear. Call once, before any requests.
+    /// Load the system CA certificates. Call once, before any requests.
     ///
-    /// Why: std's connect races every address the name resolves to, then
-    /// cancels the losers. On networks where IPv6 is silently dropped, the
-    /// losing IPv6 connect can't be interrupted and blocks for the OS TCP
-    /// timeout (~75s), stalling the request. Connecting to an IPv4 address
-    /// directly avoids the race. If the lookup fails we fall back to std's
-    /// normal behavior.
-    pub fn resolve(self: *Client) void {
-        // We open TLS connections ourselves (see `connection`), which needs
-        // the system CA certificates loaded first. `request` would normally
-        // do this lazily, but only after it has connected.
+    /// We open TLS connections ourselves (see `connection`), which needs the
+    /// certificates loaded first. std's `request` would normally do this
+    /// lazily, but only after it has connected.
+    pub fn prepare(self: *Client) void {
         const io = self.http.io;
         const now = std.Io.Clock.real.now(io);
         self.http.ca_bundle.rescan(self.http.allocator, io, now) catch return;
         self.http.now = now;
+    }
+
+    /// An IPv4 address for `name`, or null to let std connect normally.
+    ///
+    /// Why: std's connect races every address a name resolves to, then
+    /// cancels the losers. On networks where IPv6 is silently dropped, the
+    /// losing IPv6 connect can't be interrupted and blocks for the OS TCP
+    /// timeout (~75s), stalling the request. Connecting to an IPv4 address
+    /// directly avoids the race. Safe to call from several threads.
+    fn ipv4For(self: *Client, name: []const u8) ?[]const u8 {
+        const io = self.http.io;
+        const gpa = self.http.allocator;
+        {
+            self.ipv4_lock.lock(io) catch return null;
+            defer self.ipv4_lock.unlock(io);
+            if (self.ipv4_cache.get(name)) |ip| return ip;
+        }
 
         var results: [16]std.Io.net.HostName.LookupResult = undefined;
         var queue: std.Io.Queue(std.Io.net.HostName.LookupResult) = .init(&results);
-        std.Io.net.HostName.lookup(.{ .bytes = host }, self.http.io, &queue, .{ .port = 443, .family = .ip4 }) catch return;
-        while (queue.getOne(self.http.io)) |r| switch (r) {
+        std.Io.net.HostName.lookup(.{ .bytes = name }, io, &queue, .{ .port = 443, .family = .ip4 }) catch return null;
+        const ip = while (queue.getOne(io)) |r| switch (r) {
             .address => |addr| {
                 const b = addr.ip4.bytes;
-                self.ipv4 = std.fmt.bufPrint(&self.ipv4_buf, "{d}.{d}.{d}.{d}", .{ b[0], b[1], b[2], b[3] }) catch return;
-                return;
+                break std.fmt.allocPrint(gpa, "{d}.{d}.{d}.{d}", .{ b[0], b[1], b[2], b[3] }) catch return null;
             },
             .canonical_name => {},
-        } else |_| {}
+        } else |_| return null;
+
+        self.ipv4_lock.lock(io) catch {
+            gpa.free(ip);
+            return null;
+        };
+        defer self.ipv4_lock.unlock(io);
+        // Another thread may have filled it in meanwhile; keep the first.
+        if (self.ipv4_cache.get(name)) |existing| {
+            gpa.free(ip);
+            return existing;
+        }
+        const key = gpa.dupe(u8, name) catch {
+            gpa.free(ip);
+            return null;
+        };
+        self.ipv4_cache.put(gpa, key, ip) catch {
+            gpa.free(key);
+            gpa.free(ip);
+            return null;
+        };
+        return ip;
     }
 
     /// A pooled connection if one is free, else a new TLS connection to the
-    /// IPv4 address that still verifies the certificate for `host`.
-    fn connection(self: *Client) !?*std.http.Client.Connection {
-        const ip = self.ipv4 orelse return null; // let std connect normally
+    /// host's IPv4 address that still verifies the certificate for `name`.
+    fn connection(self: *Client, name: []const u8) !?*std.http.Client.Connection {
+        const ip = self.ipv4For(name) orelse return null; // let std connect normally
         return try self.http.connectTcpOptions(.{
             .host = .{ .bytes = ip },
             .port = 443,
             .protocol = .tls,
             // TLS and the connection pool use this name, not the IP.
-            .proxied_host = .{ .bytes = host },
+            .proxied_host = .{ .bytes = name },
             .proxied_port = 443,
         });
     }
 
-    /// Send one POST and stream the response body into `out`.
-    fn send(self: *Client, payload: []const u8, out: *std.Io.Writer) !std.http.Status {
-        var req = try self.http.request(.POST, try std.Uri.parse(endpoint), .{
-            .connection = try self.connection(),
+    /// Send one request and stream the response body into `out`. The API key
+    /// is only ever sent to Linear's own hosts.
+    fn send(self: *Client, url: []const u8, payload: ?[]const u8, out: *std.Io.Writer) !std.http.Status {
+        const uri = try std.Uri.parse(url);
+        var name_buf: [std.Io.net.HostName.max_len]u8 = undefined;
+        const name = (try std.Io.net.HostName.fromUri(uri, &name_buf)).bytes;
+        const trusted = std.mem.eql(u8, name, host) or std.mem.eql(u8, name, uploads_host);
+
+        var req = try self.http.request(if (payload != null) .POST else .GET, uri, .{
+            .connection = if (std.mem.eql(u8, uri.scheme, "https")) try self.connection(name) else null,
             .redirect_behavior = .unhandled,
             .headers = .{
-                .content_type = .{ .override = "application/json" },
+                .content_type = if (payload != null) .{ .override = "application/json" } else .default,
                 // Linear wants the raw personal key here, not "Bearer <key>".
-                .authorization = .{ .override = self.api_key },
+                .authorization = if (trusted) .{ .override = self.api_key } else .omit,
                 // Ask for an uncompressed body so there's nothing to inflate.
                 .accept_encoding = .omit,
             },
         });
         defer req.deinit();
 
-        req.transfer_encoding = .{ .content_length = payload.len };
-        var body = try req.sendBodyUnflushed(&.{});
-        try body.writer.writeAll(payload);
-        try body.end();
-        try req.connection.?.flush();
+        if (payload) |p| {
+            req.transfer_encoding = .{ .content_length = p.len };
+            var body = try req.sendBodyUnflushed(&.{});
+            try body.writer.writeAll(p);
+            try body.end();
+            try req.connection.?.flush();
+        } else {
+            try req.sendBodiless();
+        }
 
         var response = try req.receiveHead(&.{});
         var transfer_buf: [64]u8 = undefined;
@@ -319,7 +369,7 @@ pub const Client = struct {
         }, .{});
 
         var body: std.Io.Writer.Allocating = .init(arena);
-        const status = self.send(payload, &body.writer) catch |err| {
+        const status = self.send(endpoint, payload, &body.writer) catch |err| {
             diag.message = try std.fmt.allocPrint(arena, "network error: {s}", .{@errorName(err)});
             return error.RequestFailed;
         };
@@ -329,6 +379,15 @@ pub const Client = struct {
                 try std.fmt.allocPrint(arena, "HTTP {d} from Linear", .{@intFromEnum(status)});
             return error.HttpStatus;
         }
+        return body.written();
+    }
+
+    /// GET `url` (an image in a description) into `arena`.
+    pub fn download(self: *Client, arena: std.mem.Allocator, url: []const u8, limit: usize) ![]const u8 {
+        var body: std.Io.Writer.Allocating = .init(arena);
+        const status = try self.send(url, null, &body.writer);
+        if (status != .ok) return error.HttpStatus;
+        if (body.written().len > limit) return error.TooLarge;
         return body.written();
     }
 
