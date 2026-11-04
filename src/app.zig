@@ -16,6 +16,7 @@ const filter = @import("filter.zig");
 const sort = @import("sort.zig");
 const preview = @import("preview.zig");
 const images = @import("images.zig");
+const emoji = @import("emoji.zig");
 
 pub const Event = union(enum) {
     key_press: vaxis.Key,
@@ -28,6 +29,58 @@ pub const Event = union(enum) {
     /// The background refresh timer went off. Carries the timer's id so a
     /// timer that was replaced (tab switch, `r`) can be ignored.
     refresh_due: u32,
+    /// The selection has settled on an issue; fetch its activity. Carries
+    /// the wait's id, like `refresh_due`.
+    activity_due: u32,
+    activity_done: *ActivityResult,
+    reacted: *ReactJob,
+};
+
+/// An issue's activity as fetched (or why it couldn't be).
+pub const ActivityResult = struct {
+    arena: std.heap.ArenaAllocator,
+    /// The issue's uuid, in `arena`.
+    uuid: []const u8,
+    /// The issue's `updatedAt` when this was asked for, in `arena`. Once the
+    /// issue has changed since, its activity is fetched again.
+    updated_at: []const u8,
+    outcome: union(enum) { ready: model.Activity, failed: []const u8 },
+
+    fn destroy(self: *ActivityResult, gpa: std.mem.Allocator) void {
+        self.arena.deinit();
+        gpa.destroy(self);
+    }
+};
+
+const ActivitySlot = struct {
+    /// The latest answer. It stays on screen while a newer one loads.
+    result: ?*ActivityResult = null,
+    loading: bool = false,
+};
+
+/// Adding or taking back one reaction. Goes to a background task and comes
+/// back as `Event.reacted`.
+pub const ReactJob = struct {
+    /// The issue's uuid and `updatedAt`, to fetch its activity again after.
+    uuid: []u8,
+    updated_at: []u8,
+    /// The comment to react to, or the reaction to take back.
+    target: []u8,
+    /// From config, which outlives the job.
+    emoji: emoji.Emoji,
+    add: bool,
+    /// Set by the task when Linear says no.
+    failed: bool = false,
+    /// Why it failed (gpa-owned when not empty).
+    message: []const u8 = "",
+
+    fn destroy(self: *ReactJob, gpa: std.mem.Allocator) void {
+        gpa.free(self.uuid);
+        gpa.free(self.updated_at);
+        gpa.free(self.target);
+        if (self.message.len > 0) gpa.free(self.message);
+        gpa.destroy(self);
+    }
 };
 
 /// A downloaded image, ready to send to the terminal (or why it failed).
@@ -204,7 +257,7 @@ pub const App = struct {
     group: std.Io.Group = .init,
     tabs: std.ArrayList(Tab) = .empty,
     active: usize = 0,
-    mode: enum { normal, filter, help } = .normal,
+    mode: enum { normal, filter, help, react } = .normal,
     input: vaxis.widgets.TextInput,
     /// Starts from config's `show_preview`; `p` toggles it.
     show_preview: bool = false,
@@ -231,6 +284,25 @@ pub const App = struct {
     /// Where the preview was last drawn, for mouse-wheel hit testing and
     /// half-page scrolling. null when hidden.
     preview_area: ?struct { col: u16, height: u16 } = null,
+
+    /// Activity per issue uuid (keys gpa-owned).
+    activity: std.StringHashMapUnmanaged(ActivitySlot) = .empty,
+    /// The issue whose activity we'll fetch once the selection stops moving
+    /// (gpa-owned copies). See `activityFor`.
+    activity_wait: ?struct { uuid: []u8, updated_at: []u8 } = null,
+    /// Bumped every time the wait starts over; see `Event.activity_due`.
+    activity_wait_id: u32 = 0,
+    /// Where each comment of the previewed issue was last drawn.
+    comment_rows: std.ArrayList(preview.CommentRows) = .empty,
+
+    /// The react panel (`mode == .react`): the comment it reacts to,
+    /// counting comments from the top, and the emoji under the cursor.
+    react_target: usize = 0,
+    react_choice: usize = 0,
+    /// Scroll the picked comment into view on the next draw.
+    react_follow: bool = false,
+    /// A reaction is on its way to Linear.
+    reacting: bool = false,
 
     /// Images by URL (keys are gpa-owned).
     images: preview.ImageCache = .empty,
@@ -300,6 +372,14 @@ pub const App = struct {
         self.input.deinit();
         self.status.text.deinit(self.gpa);
         self.preview_uuid.deinit(self.gpa);
+        self.comment_rows.deinit(self.gpa);
+        self.clearActivityWait();
+        var act = self.activity.iterator();
+        while (act.next()) |e| {
+            if (e.value_ptr.result) |r| r.destroy(self.gpa);
+            self.gpa.free(e.key_ptr.*);
+        }
+        self.activity.deinit(self.gpa);
 
         var it = self.images.iterator();
         while (it.next()) |e| {
@@ -320,8 +400,240 @@ pub const App = struct {
                 self.gpa.destroy(r);
             },
             .image_done => |r| r.destroy(self.gpa),
+            .activity_done => |r| r.destroy(self.gpa),
+            .reacted => |r| r.destroy(self.gpa),
             else => {},
         }
+    }
+
+    // ------------------------------------------------------------ activity
+
+    /// The previewed issue's activity, as far as we know it. Asks for it
+    /// when we don't have it or the issue has changed since, after a short
+    /// pause so moving through the list doesn't send a request per issue.
+    pub fn activityFor(self: *App, issue: model.Issue) preview.ActivityView {
+        const slot = self.activity.get(issue.uuid) orelse ActivitySlot{};
+        const fresh = if (slot.result) |r| std.mem.eql(u8, r.updated_at, issue.updated_at) else false;
+        if (slot.loading or fresh) {
+            // Nothing to fetch for this one; drop a wait for one we moved past.
+            if (self.activity_wait) |w| if (!std.mem.eql(u8, w.uuid, issue.uuid)) self.clearActivityWait();
+        } else {
+            self.waitForActivity(issue);
+        }
+        const r = slot.result orelse return .loading;
+        return switch (r.outcome) {
+            .ready => |*a| .{ .ready = a },
+            .failed => |msg| .{ .failed = msg },
+        };
+    }
+
+    pub fn readyActivity(self: *App, uuid: []const u8) ?*const model.Activity {
+        const r = (self.activity.get(uuid) orelse return null).result orelse return null;
+        return switch (r.outcome) {
+            .ready => |*a| a,
+            .failed => null,
+        };
+    }
+
+    fn waitForActivity(self: *App, issue: model.Issue) void {
+        if (self.activity_wait) |w| if (std.mem.eql(u8, w.uuid, issue.uuid)) return; // already waiting
+        self.clearActivityWait();
+        const uuid = self.gpa.dupe(u8, issue.uuid) catch return;
+        const updated_at = self.gpa.dupe(u8, issue.updated_at) catch {
+            self.gpa.free(uuid);
+            return;
+        };
+        self.activity_wait = .{ .uuid = uuid, .updated_at = updated_at };
+        self.activity_wait_id +%= 1;
+        self.spawn(activityTimer, .{ self, self.activity_wait_id });
+    }
+
+    fn clearActivityWait(self: *App) void {
+        const w = self.activity_wait orelse return;
+        self.gpa.free(w.uuid);
+        self.gpa.free(w.updated_at);
+        self.activity_wait = null;
+    }
+
+    fn activityTimer(self: *App, id: u32) void {
+        self.io.sleep(.fromMilliseconds(300), .awake) catch return;
+        self.loop.postEvent(.{ .activity_due = id }) catch {};
+    }
+
+    fn onActivityDue(self: *App, id: u32) void {
+        if (id != self.activity_wait_id) return; // the selection moved on
+        const w = self.activity_wait orelse return;
+        self.loadActivity(w.uuid, w.updated_at);
+        self.clearActivityWait();
+    }
+
+    /// Fetch an issue's activity now, unless that's already happening.
+    fn loadActivity(self: *App, uuid: []const u8, updated_at: []const u8) void {
+        const gop = self.activity.getOrPut(self.gpa, uuid) catch return;
+        if (!gop.found_existing) {
+            gop.key_ptr.* = self.gpa.dupe(u8, uuid) catch {
+                self.activity.removeByPtr(gop.key_ptr);
+                return;
+            };
+            gop.value_ptr.* = .{};
+        }
+        const slot = gop.value_ptr;
+        if (slot.loading) return;
+
+        const res = self.gpa.create(ActivityResult) catch return;
+        res.* = .{ .arena = .init(self.gpa), .uuid = "", .updated_at = "", .outcome = .{ .failed = "" } };
+        const a = res.arena.allocator();
+        res.uuid = a.dupe(u8, uuid) catch return res.destroy(self.gpa);
+        res.updated_at = a.dupe(u8, updated_at) catch return res.destroy(self.gpa);
+        self.group.concurrent(self.io, activityTask, .{ self, res }) catch return res.destroy(self.gpa);
+        slot.loading = true;
+    }
+
+    fn activityTask(self: *App, res: *ActivityResult) void {
+        var diag: linear.Diagnostic = .{};
+        res.outcome = if (self.client.activity(res.arena.allocator(), res.uuid, &diag)) |a|
+            .{ .ready = a }
+        else |err|
+            .{ .failed = failMessage(diag, err) };
+        self.loop.postEvent(.{ .activity_done = res }) catch res.destroy(self.gpa);
+    }
+
+    fn onActivityDone(self: *App, res: *ActivityResult) void {
+        const slot = self.activity.getPtr(res.uuid) orelse return res.destroy(self.gpa);
+        slot.loading = false;
+        if (res.outcome == .failed) if (slot.result) |old| if (old.outcome == .ready) {
+            // Keep showing what we have. Marking it current stops it from
+            // being asked for again on every redraw; `r` tries again.
+            self.setStatus(.err, "couldn't refresh activity: {s}", .{res.outcome.failed});
+            old.updated_at = old.arena.allocator().dupe(u8, res.updated_at) catch old.updated_at;
+            return res.destroy(self.gpa);
+        };
+        if (slot.result) |old| old.destroy(self.gpa);
+        slot.result = res;
+    }
+
+    // ------------------------------------------------------------ reactions
+
+    /// `e`: open the react panel on the comment you're reading.
+    fn startReact(self: *App) void {
+        if (self.cfg.reactions.len == 0)
+            return self.setStatus(.err, "no reactions set up (see .reactions in the config)", .{});
+        const tab = self.activeTab() orelse return;
+        const issue = tab.selected() orelse return self.setStatus(.err, "no issue selected", .{});
+        // Comments live in the preview, so make sure there is one.
+        if (self.preview_area == null) self.fullscreen = true;
+        const a = self.readyActivity(issue.uuid) orelse
+            return self.setStatus(.info, "activity is still loading; try again in a moment", .{});
+        const n = a.commentCount();
+        if (n == 0) return self.setStatus(.info, "no comments to react to", .{});
+
+        self.react_target = self.commentOnScreen(issue.uuid, n);
+        self.react_choice = 0;
+        self.react_follow = true;
+        self.mode = .react;
+    }
+
+    /// The comment you're most likely looking at: the last one that starts
+    /// on screen, else the one you're partway through, else the newest.
+    fn commentOnScreen(self: *App, uuid: []const u8, n: usize) usize {
+        const rows = self.comment_rows.items;
+        const area = self.preview_area orelse return n - 1;
+        // Only trust positions drawn for this issue.
+        if (rows.len != n or !std.mem.eql(u8, self.preview_uuid.items, uuid)) return n - 1;
+        const top = self.preview_scroll;
+        var i = n;
+        while (i > 0) {
+            i -= 1;
+            // Starts on screen, or above it (so you're partway through it).
+            if (rows[i].top < top + area.height) return i;
+        }
+        return n - 1;
+    }
+
+    fn onReactKey(self: *App, key: vaxis.Key) !void {
+        const Key = vaxis.Key;
+        const n = self.cfg.reactions.len;
+        if (key.matches(Key.escape, .{}) or key.matches('q', .{}) or key.matches('e', .{})) {
+            self.mode = .normal;
+        } else if (key.matches('j', .{}) or key.matches(Key.down, .{})) {
+            self.moveReactTarget(1);
+        } else if (key.matches('k', .{}) or key.matches(Key.up, .{})) {
+            self.moveReactTarget(-1);
+        } else if (key.matches('h', .{}) or key.matches(Key.left, .{})) {
+            self.react_choice = (self.react_choice + n - 1) % n;
+        } else if (key.matches('l', .{}) or key.matches(Key.right, .{})) {
+            self.react_choice = (self.react_choice + 1) % n;
+        } else if (key.matches(Key.enter, .{}) or key.matches(Key.space, .{})) {
+            try self.sendReaction(self.react_choice);
+        } else if (digit(key)) |d| {
+            if (d <= n) try self.sendReaction(d - 1);
+        }
+    }
+
+    fn moveReactTarget(self: *App, delta: isize) void {
+        const tab = self.activeTab() orelse return;
+        const issue = tab.selected() orelse return;
+        const a = self.readyActivity(issue.uuid) orelse return;
+        const n = a.commentCount();
+        if (n == 0) return;
+        const next = std.math.clamp(@as(isize, @intCast(self.react_target)) + delta, 0, @as(isize, @intCast(n - 1)));
+        self.react_target = @intCast(next);
+        self.react_follow = true;
+    }
+
+    /// Add `cfg.reactions[choice]` to the picked comment, or take it back if
+    /// it's already yours. Closes the panel.
+    fn sendReaction(self: *App, choice: usize) !void {
+        self.mode = .normal;
+        if (self.reacting) return self.setStatus(.info, "still sending the last reaction", .{});
+        const tab = self.activeTab() orelse return;
+        const issue = tab.selected() orelse return;
+        const res = (self.activity.get(issue.uuid) orelse return).result orelse return;
+        if (res.outcome != .ready) return;
+        const a = res.outcome.ready;
+        const c = a.comment(self.react_target) orelse return;
+        const e = self.cfg.reactions[choice];
+        const mine = c.reactionBy(a.viewer_id, e.name);
+
+        // Copies: the activity can be replaced while the task runs.
+        const uuid = try self.gpa.dupe(u8, issue.uuid);
+        errdefer self.gpa.free(uuid);
+        const updated_at = try self.gpa.dupe(u8, res.updated_at);
+        errdefer self.gpa.free(updated_at);
+        const target = try self.gpa.dupe(u8, if (mine) |m| m.id else c.id);
+        errdefer self.gpa.free(target);
+        const job = try self.gpa.create(ReactJob);
+        job.* = .{ .uuid = uuid, .updated_at = updated_at, .target = target, .emoji = e, .add = mine == null };
+
+        self.setStatus(.info, "{s} {s}…", .{ if (job.add) "adding" else "taking back", e.glyph });
+        self.group.concurrent(self.io, reactTask, .{ self, job }) catch {
+            job.destroy(self.gpa);
+            return self.setStatus(.err, "couldn't start sending the reaction", .{});
+        };
+        self.reacting = true;
+    }
+
+    fn reactTask(self: *App, job: *ReactJob) void {
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        var diag: linear.Diagnostic = .{};
+        const sent = if (job.add)
+            self.client.react(arena.allocator(), job.target, job.emoji.name, &diag)
+        else
+            self.client.unreact(arena.allocator(), job.target, &diag);
+        sent catch |err| {
+            job.failed = true;
+            job.message = self.gpa.dupe(u8, failMessage(diag, err)) catch "";
+        };
+        self.loop.postEvent(.{ .reacted = job }) catch job.destroy(self.gpa);
+    }
+
+    fn onReacted(self: *App, job: *ReactJob) void {
+        defer job.destroy(self.gpa);
+        self.reacting = false;
+        if (job.failed) return self.setStatus(.err, "couldn't react: {s}", .{job.message});
+        self.setStatus(.ok, "{s} {s}", .{ job.emoji.glyph, if (job.add) "added" else "taken back" });
+        self.loadActivity(job.uuid, job.updated_at);
     }
 
     // ------------------------------------------------------------ images
@@ -365,8 +677,8 @@ pub const App = struct {
 
     fn scrollPreview(self: *App, delta: i32) void {
         const next = @as(i32, self.preview_scroll) + delta;
-        // The upper bound is clamped when drawing, once the content height is known.
-        self.preview_scroll = @intCast(std.math.clamp(next, 0, std.math.maxInt(u16)));
+        // The real bound is clamped when drawing, once the content height is known.
+        self.preview_scroll = @intCast(std.math.clamp(next, 0, preview.max_scroll));
     }
 
     fn onMouse(self: *App, m: vaxis.Mouse) void {
@@ -470,11 +782,13 @@ pub const App = struct {
         };
     }
 
-    /// Refresh the active tab now and start the timer over.
+    /// Refresh the active tab (and the activity of the issue you're
+    /// reading) now, and start the timer over.
     fn refreshActive(self: *App) void {
         if (self.activeTab()) |t| {
             // Already on its way; don't start a second fetch.
             if (t.state != .loading) self.reload(self.active);
+            if (self.preview_area != null) if (t.selected()) |issue| self.loadActivity(issue.uuid, issue.updated_at);
         }
         self.restartRefreshTimer();
     }
@@ -526,6 +840,9 @@ pub const App = struct {
             .refresh_due => |id| if (id == self.refresh_id) self.refreshActive(),
             .mouse => |m| self.onMouse(m),
             .image_done => |res| self.onImage(res),
+            .activity_due => |id| self.onActivityDue(id),
+            .activity_done => |res| self.onActivityDone(res),
+            .reacted => |job| self.onReacted(job),
             .winsize => {}, // handled in main, which owns the screen
         }
     }
@@ -628,6 +945,7 @@ pub const App = struct {
         switch (self.mode) {
             .help => self.mode = .normal, // any key closes help
             .filter => try self.onFilterKey(key),
+            .react => try self.onReactKey(key),
             .normal => {
                 // An error stays visible until the next key press.
                 if (self.status.kind == .err) self.status.kind = .none;
@@ -676,7 +994,7 @@ pub const App = struct {
             self.preview_scroll = 0;
         } else if (key.matches('G', .{}) or key.matches(Key.end, .{})) {
             // Clamped to the last screenful when drawn.
-            self.preview_scroll = std.math.maxInt(u16);
+            self.preview_scroll = preview.max_scroll;
         } else return false;
         return true;
     }
@@ -724,6 +1042,8 @@ pub const App = struct {
             self.show_preview = !self.show_preview;
         } else if (key.matches(Key.enter, .{})) {
             self.fullscreen = true;
+        } else if (key.matches('e', .{})) {
+            self.startReact();
         } else if (key.matches('r', .{})) {
             self.refreshActive();
         } else if (key.matches('/', .{})) {

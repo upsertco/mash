@@ -51,6 +51,72 @@ pub const Issue = struct {
     milestone: ?Milestone = null,
 };
 
+/// What has happened on an issue: status changes and comments, oldest
+/// first, with each comment's replies right after it.
+pub const Activity = struct {
+    /// Your Linear user id, to tell your reactions from everyone else's.
+    viewer_id: []const u8,
+    entries: []const Entry,
+
+    pub fn commentCount(self: Activity) usize {
+        var n: usize = 0;
+        for (self.entries) |e| if (e.what == .comment) {
+            n += 1;
+        };
+        return n;
+    }
+
+    /// The `n`th comment, counting from the top in display order.
+    pub fn comment(self: Activity, n: usize) ?Comment {
+        var i: usize = 0;
+        for (self.entries) |e| if (e.what == .comment) {
+            if (i == n) return e.what.comment;
+            i += 1;
+        };
+        return null;
+    }
+};
+
+pub const Entry = struct {
+    /// ISO-8601 UTC.
+    at: []const u8,
+    /// Who: a person's display name, or an integration ("GitHub").
+    actor: []const u8,
+    what: union(enum) {
+        status: struct {
+            from: []const u8,
+            from_type: StateType,
+            to: []const u8,
+            to_type: StateType,
+        },
+        comment: Comment,
+    },
+};
+
+pub const Comment = struct {
+    id: []const u8,
+    /// Markdown.
+    body: []const u8,
+    /// Answers the comment above it in a thread (drawn indented).
+    reply: bool = false,
+    reactions: []const Reaction = &.{},
+
+    /// Your reaction with this emoji, if you've made one.
+    pub fn reactionBy(self: Comment, user_id: []const u8, emoji_name: []const u8) ?Reaction {
+        for (self.reactions) |r| {
+            if (std.mem.eql(u8, r.user_id, user_id) and std.mem.eql(u8, r.emoji, emoji_name)) return r;
+        }
+        return null;
+    }
+};
+
+pub const Reaction = struct {
+    id: []const u8,
+    /// Linear's name for it ("+1"); emoji.zig turns it into a picture.
+    emoji: []const u8,
+    user_id: []const u8,
+};
+
 pub const Milestone = struct {
     name: []const u8,
     /// Position within its project (Linear's `sortOrder`, ascending).

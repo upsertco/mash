@@ -112,38 +112,79 @@ fn drawPreview(app: *App, issue: model.Issue, pane: Window, frame: Frame) []cons
         app.preview_uuid.appendSlice(app.gpa, issue.uuid) catch {};
         app.preview_scroll = 0;
     }
-    // A column of margin each side, and a blank row above the footer.
-    const content = pane.child(.{ .x_off = 1, .width = pane.width -| 2, .height = pane.height -| 1 });
-    var out = preview.draw(content, .{
+    // A column of margin each side, and a blank row above the footer. The
+    // react panel, when open, goes under the text.
+    const panel_h: u16 = if (app.mode == .react) 3 else 0;
+    const content = pane.child(.{ .x_off = 1, .width = pane.width -| 2, .height = pane.height -| 1 -| panel_h });
+    var in: preview.Input = .{
         .issue = issue,
         .scroll = app.preview_scroll,
         .now = frame.now,
         .images = &app.images,
         .graphics = app.graphics,
         .arena = frame.arena,
-    });
-    // Don't scroll past the end. Clamping changes what's on screen, so
-    // draw again (rare: only right after the content got shorter).
+        .activity = app.activityFor(issue),
+        .react_target = if (app.mode == .react) app.react_target else null,
+    };
+    var out = preview.draw(content, in);
+
+    // Don't scroll past the end, and bring the comment being reacted to into
+    // view. Either changes what's on screen, so draw again (rare: only right
+    // after the content got shorter or the picked comment moved).
     const max_scroll = out.total_rows -| content.height;
-    if (app.preview_scroll > max_scroll) {
-        app.preview_scroll = max_scroll;
+    var scroll = @min(app.preview_scroll, max_scroll);
+    if (app.mode == .react and app.react_follow) {
+        app.react_follow = false;
+        if (app.react_target < out.comments.len) {
+            const c = out.comments[app.react_target];
+            const shown = @min(c.height, content.height);
+            if (c.top < scroll or c.top + shown > scroll + content.height)
+                scroll = @min(c.top -| 1, max_scroll); // a row of context above it
+        }
+    }
+    if (scroll != app.preview_scroll) {
+        app.preview_scroll = scroll;
+        in.scroll = scroll;
         content.clear();
-        out = preview.draw(content, .{
-            .issue = issue,
-            .scroll = app.preview_scroll,
-            .now = frame.now,
-            .images = &app.images,
-            .graphics = app.graphics,
-            .arena = frame.arena,
-        });
+        out = preview.draw(content, in);
     }
     app.preview_area = .{ .col = @intCast(content.x_off), .height = content.height };
+    app.comment_rows.clearRetainingCapacity();
+    app.comment_rows.appendSlice(app.gpa, out.comments) catch {};
+    if (panel_h > 0) drawReactPanel(app, issue, pane.child(.{ .x_off = 1, .y_off = content.height, .width = content.width, .height = panel_h }), frame);
 
     if (app.preview_scroll > 0)
         _ = content.printSegment(.{ .text = " ↑ ", .style = .{ .fg = .{ .index = 0 }, .bg = .{ .index = 244 } } }, .{ .col_offset = content.width -| 3, .wrap = .none });
     if (out.total_rows > app.preview_scroll + content.height)
         _ = content.printSegment(.{ .text = " ↓ more ", .style = .{ .fg = .{ .index = 0 }, .bg = .{ .index = 244 } } }, .{ .row_offset = content.height -| 1, .col_offset = content.width -| 8, .wrap = .none });
     return out.wanted;
+}
+
+/// The configured emoji, numbered. The one under the cursor is inverted;
+/// ones you've already put on this comment are highlighted.
+fn drawReactPanel(app: *App, issue: model.Issue, win: Window, frame: Frame) void {
+    const box = win.child(.{ .border = .{ .where = .all, .style = .{ .fg = accent } } });
+    box.fill(.{ .style = .{} });
+    _ = win.printSegment(.{ .text = " React ", .style = .{ .fg = accent, .bold = true } }, .{ .col_offset = 2, .wrap = .none });
+
+    const a = app.readyActivity(issue.uuid);
+    const c = if (a) |act| act.comment(app.react_target) else null;
+    var col: u16 = 1;
+    for (app.cfg.reactions, 0..) |e, i| {
+        const mine = if (c) |cm| cm.reactionBy(a.?.viewer_id, e.name) != null else false;
+        const style: Style = if (i == app.react_choice)
+            .{ .fg = .{ .index = 0 }, .bg = accent, .bold = true }
+        else if (mine)
+            .{ .fg = accent, .bg = .{ .index = 237 } }
+        else
+            .{};
+        const res = box.printSegment(.{ .text = frame.fmt(" {d} {s} ", .{ i + 1, e.glyph }), .style = style }, .{ .col_offset = col, .wrap = .none });
+        if (res.overflow) break;
+        col = res.col + 1;
+    }
+    const legend = "highlighted = yours";
+    if (col + legend.len + 2 < box.width)
+        _ = box.printSegment(.{ .text = legend, .style = dim }, .{ .col_offset = box.width - @as(u16, legend.len) - 1, .wrap = .none });
 }
 
 fn countText(t: *const Tab, frame: Frame) []const u8 {
@@ -325,6 +366,22 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
         _ = win.printSegment(.{ .text = "enter keep  esc clear", .style = dim }, .{ .col_offset = win.width -| 22, .wrap = .none });
         return;
     }
+    var col: u16 = 1;
+    const key_style: Style = .{ .fg = .{ .index = 0 }, .bg = .{ .index = 244 } };
+    const hint = struct {
+        fn put(w: Window, c: *u16, f: Frame, key: []const u8, label: []const u8, ks: Style) void {
+            const k = w.printSegment(.{ .text = f.fmt(" {s} ", .{key}), .style = ks }, .{ .col_offset = c.*, .wrap = .none });
+            const l = w.printSegment(.{ .text = f.fmt(" {s}  ", .{label}), .style = dim }, .{ .col_offset = k.col, .wrap = .none });
+            c.* = l.col;
+        }
+    }.put;
+    if (app.mode == .react) {
+        hint(win, &col, frame, "1-9", "react (yours again: take back)", key_style);
+        hint(win, &col, frame, "←/→ enter", "pick", key_style);
+        hint(win, &col, frame, "j/k", "other comment", key_style);
+        hint(win, &col, frame, "esc", "close", key_style);
+        return;
+    }
     switch (app.status.kind) {
         .info, .ok, .err => {
             const style: Style = switch (app.status.kind) {
@@ -337,19 +394,11 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
         },
         .none => {},
     }
-    var col: u16 = 1;
-    const key_style: Style = .{ .fg = .{ .index = 0 }, .bg = .{ .index = 244 } };
-    const hint = struct {
-        fn put(w: Window, c: *u16, f: Frame, key: []const u8, label: []const u8, ks: Style) void {
-            const k = w.printSegment(.{ .text = f.fmt(" {s} ", .{key}), .style = ks }, .{ .col_offset = c.*, .wrap = .none });
-            const l = w.printSegment(.{ .text = f.fmt(" {s}  ", .{label}), .style = dim }, .{ .col_offset = k.col, .wrap = .none });
-            c.* = l.col;
-        }
-    }.put;
     for (app.cfg.actions) |a| hint(win, &col, frame, a.key, a.name, key_style);
     if (app.fullscreen) {
         hint(win, &col, frame, "esc", "back to list", key_style);
         hint(win, &col, frame, "j/k", "scroll", key_style);
+        hint(win, &col, frame, "e", "react", key_style);
         hint(win, &col, frame, "r", if (loadingActive(app)) "refreshing…" else "refresh", key_style);
         hint(win, &col, frame, "?", "help", key_style);
         return;
@@ -359,6 +408,7 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
     hint(win, &col, frame, "r", if (loadingActive(app)) "refreshing…" else "refresh", key_style);
     hint(win, &col, frame, "p", "preview", key_style);
     hint(win, &col, frame, "enter", "full screen", key_style);
+    if (app.preview_area != null) hint(win, &col, frame, "e", "react", key_style);
     hint(win, &col, frame, "?", "help", key_style);
 }
 
@@ -379,6 +429,7 @@ fn drawHelp(app: *App, win: Window) void {
         .{ "s", "next sort: Linear, SLA, milestone, priority, updated" },
         .{ "p", "toggle preview" },
         .{ "enter", "full-screen preview (j/k scroll, esc back)" },
+        .{ "e", "react to a comment (j/k pick it, 1-9 emoji)" },
         .{ "r", "refresh this tab" },
         .{ "?", "this help" },
         .{ "q / ctrl-c", "quit" },

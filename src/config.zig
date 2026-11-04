@@ -5,6 +5,7 @@ const Action = @import("action.zig").Action;
 const action = @import("action.zig");
 const SortBy = @import("model.zig").SortBy;
 const Column = @import("model.zig").Column;
+const emoji = @import("emoji.zig");
 
 /// The shape of config.zon. Every field has a default, so an empty `.{}`
 /// (or no file at all) is a valid config.
@@ -35,6 +36,9 @@ pub const File = struct {
     /// Open the preview pane when ltui starts. Off by default; `p` opens
     /// and closes it either way.
     show_preview: bool = false,
+    /// The emoji offered when you react to a comment (`e`), in order; up to
+    /// nine, picked with 1-9. A name ("+1", "tada") or the emoji itself.
+    reactions: []const []const u8 = &emoji.defaults,
 };
 
 pub const SortRule = struct {
@@ -64,6 +68,8 @@ pub const Config = struct {
     file: File,
     /// Built-in and user actions merged; user actions first.
     actions: []const Action,
+    /// `File.reactions`, as Linear's names plus how they look.
+    reactions: []const emoji.Emoji,
 };
 
 pub const default_actions = [_]Action{
@@ -76,7 +82,10 @@ pub const default_actions = [_]Action{
 pub const min_refresh_seconds = 15;
 
 /// Keys the app itself uses. Actions can't take these.
-pub const reserved_keys = "jkhlgG[]123456789prs/q?";
+pub const reserved_keys = "jkhlgG[]123456789eprs/q?";
+
+/// One per number key.
+pub const max_reactions = 9;
 
 pub const Result = union(enum) {
     ok: Config,
@@ -138,6 +147,17 @@ fn validate(arena: std.mem.Allocator, file: File) error{OutOfMemory}!Result {
                 return fail(arena, "columns for \"{s}\": .{s} is listed twice", .{ rule.tab, @tagName(c) });
         }
     }
+    if (file.reactions.len > max_reactions)
+        return fail(arena, "reactions: at most {d} (one per number key), got {d}", .{ max_reactions, file.reactions.len });
+    const reactions = try arena.alloc(emoji.Emoji, file.reactions.len);
+    for (file.reactions, reactions, 0..) |s, *out, i| {
+        out.* = emoji.fromConfig(s) orelse
+            return fail(arena, "reactions: don't know \"{s}\"; use a name like \"+1\" or \"tada\", or the emoji itself", .{s});
+        for (reactions[0..i]) |prev| {
+            if (std.mem.eql(u8, prev.name, out.name))
+                return fail(arena, "reactions: {s} is listed twice", .{out.glyph});
+        }
+    }
     if (file.refresh_seconds != 0 and file.refresh_seconds < min_refresh_seconds)
         return fail(arena, "refresh_seconds: use 0 (off) or at least {d}, got {d}", .{ min_refresh_seconds, file.refresh_seconds });
 
@@ -154,7 +174,7 @@ fn validate(arena: std.mem.Allocator, file: File) error{OutOfMemory}!Result {
         } else false;
         if (!disabled and !shadowed) try merged.append(arena, d);
     }
-    return .{ .ok = .{ .file = file, .actions = merged.items } };
+    return .{ .ok = .{ .file = file, .actions = merged.items, .reactions = reactions } };
 }
 
 /// `$XDG_CONFIG_HOME/linear-tui/config.zon`, falling back to `~/.config/...`.
@@ -294,6 +314,29 @@ test "show_preview: off by default, can start open" {
     defer arena.deinit();
     try testing.expect(!(try parseTest(&arena, ".{}")).ok.file.show_preview);
     try testing.expect((try parseTest(&arena, ".{ .show_preview = true }")).ok.file.show_preview);
+}
+
+test "reactions: defaults, names or emoji, and mistakes" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const def = (try parseTest(&arena, ".{}")).ok.reactions;
+    try testing.expectEqual(emoji.defaults.len, def.len);
+    try testing.expectEqualStrings("👍", def[0].glyph);
+
+    const mine = (try parseTest(&arena, ".{ .reactions = .{ \"🎉\", \"eyes\", \":fire:\" } }")).ok.reactions;
+    try testing.expectEqualStrings("tada", mine[0].name);
+    try testing.expectEqualStrings("eyes", mine[1].name);
+    try testing.expectEqualStrings("🔥", mine[2].glyph);
+
+    const none = (try parseTest(&arena, ".{ .reactions = .{} }")).ok.reactions;
+    try testing.expectEqual(@as(usize, 0), none.len);
+
+    const unknown = try parseTest(&arena, ".{ .reactions = .{\"blorp\"} }");
+    try testing.expect(std.mem.indexOf(u8, unknown.err, "don't know \"blorp\"") != null);
+    const twice = try parseTest(&arena, ".{ .reactions = .{ \"+1\", \"👍\" } }");
+    try testing.expect(std.mem.indexOf(u8, twice.err, "listed twice") != null);
+    const many = try parseTest(&arena, ".{ .reactions = .{ \"+1\", \"-1\", \"heart\", \"tada\", \"eyes\", \"rocket\", \"fire\", \"joy\", \"pray\", \"100\" } }");
+    try testing.expect(std.mem.indexOf(u8, many.err, "at most 9") != null);
 }
 
 test "refresh_seconds: default, off, and too short" {

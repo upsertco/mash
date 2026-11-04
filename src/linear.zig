@@ -65,6 +65,33 @@ const project_query =
 /// `issue(id:)` takes the uuid or the identifier (`PMS-123`).
 const issue_query = "query($id: String!) { issue(id: $id) {" ++ node_fields ++ "} }";
 
+/// Status changes and comments on one issue. History holds every kind of
+/// change; only the ones with a state on both sides are status changes.
+const activity_query =
+    \\query($id: String!) {
+    \\  viewer { id }
+    \\  issue(id: $id) {
+    \\    history(first: 100) { nodes {
+    \\      createdAt actor { displayName } botActor { name }
+    \\      fromState { name type } toState { name type }
+    \\    } }
+    \\    comments(first: 100) { nodes {
+    \\      id body createdAt parent { id }
+    \\      user { displayName } botActor { name } externalUser { name }
+    \\      reactions { id emoji user { id } }
+    \\    } }
+    \\  }
+    \\}
+;
+
+const react_mutation =
+    \\mutation($commentId: String!, $emoji: String!) {
+    \\  reactionCreate(input: { commentId: $commentId, emoji: $emoji }) { success }
+    \\}
+;
+
+const unreact_mutation = "mutation($id: String!) { reactionDelete(id: $id) { success } }";
+
 // ---------------------------------------------------------------- response shapes
 
 /// Every GraphQL response: `data` on success, `errors` on failure (sometimes both).
@@ -113,6 +140,37 @@ const MyIssuesData = struct { viewer: struct { assignedIssues: Connection } };
 const ViewData = struct { customView: ?struct { name: []const u8, issues: Connection } = null };
 const ProjectData = struct { project: ?struct { name: []const u8, issues: Connection } = null };
 const IssueData = struct { issue: ?IssueNode = null };
+
+const Named = struct { name: ?[]const u8 = null };
+const Person = struct { displayName: []const u8 };
+const State = struct { name: []const u8, type: []const u8 };
+
+const HistoryNode = struct {
+    createdAt: []const u8,
+    actor: ?Person = null,
+    botActor: ?Named = null,
+    fromState: ?State = null,
+    toState: ?State = null,
+};
+
+const CommentNode = struct {
+    id: []const u8,
+    body: []const u8 = "",
+    createdAt: []const u8,
+    parent: ?struct { id: []const u8 } = null,
+    user: ?Person = null,
+    botActor: ?Named = null,
+    externalUser: ?Named = null,
+    reactions: []const struct { id: []const u8, emoji: []const u8, user: ?struct { id: []const u8 } = null } = &.{},
+};
+
+const ActivityData = struct {
+    viewer: struct { id: []const u8 },
+    issue: ?struct {
+        history: struct { nodes: []const HistoryNode },
+        comments: struct { nodes: []const CommentNode },
+    } = null,
+};
 
 // ---------------------------------------------------------------- decoding
 
@@ -220,6 +278,86 @@ pub fn decodePage(arena: std.mem.Allocator, source: model.Source, body: []const 
         .issues = issues,
         .next_cursor = if (conn.pageInfo.hasNextPage) conn.pageInfo.endCursor else null,
     };
+}
+
+pub fn decodeActivity(arena: std.mem.Allocator, body: []const u8, diag: *Diagnostic) DecodeError!model.Activity {
+    const data = try decode(ActivityData, arena, body, diag);
+    const issue = data.issue orelse return notFound(diag);
+    const comments = issue.comments.nodes;
+
+    // Top level: status changes and comments that start a thread.
+    var top: std.ArrayList(model.Entry) = .empty;
+    for (issue.history.nodes) |h| {
+        const from = h.fromState orelse continue;
+        const to = h.toState orelse continue;
+        try top.append(arena, .{
+            .at = h.createdAt,
+            .actor = if (h.actor) |a| a.displayName else if (h.botActor) |b| b.name orelse "Linear" else "Linear",
+            .what = .{ .status = .{
+                .from = from.name,
+                .from_type = .parse(from.type),
+                .to = to.name,
+                .to_type = .parse(to.type),
+            } },
+        });
+    }
+    for (comments) |c| {
+        if (threadRoot(comments, c) == null) try top.append(arena, try commentEntry(arena, c, false));
+    }
+    std.mem.sort(model.Entry, top.items, {}, earlier);
+
+    // Each thread's replies, oldest first, right after the comment they answer.
+    var out: std.ArrayList(model.Entry) = .empty;
+    var replies: std.ArrayList(model.Entry) = .empty;
+    for (top.items) |entry| {
+        try out.append(arena, entry);
+        if (entry.what != .comment) continue;
+        replies.clearRetainingCapacity();
+        for (comments) |c| {
+            const root = threadRoot(comments, c) orelse continue;
+            if (std.mem.eql(u8, root, entry.what.comment.id)) try replies.append(arena, try commentEntry(arena, c, true));
+        }
+        std.mem.sort(model.Entry, replies.items, {}, earlier);
+        try out.appendSlice(arena, replies.items);
+    }
+    return .{ .viewer_id = data.viewer.id, .entries = out.items };
+}
+
+/// The id of the comment that started `c`'s thread, or null when `c` starts
+/// one itself (or answers a comment we didn't fetch).
+fn threadRoot(all: []const CommentNode, c: CommentNode) ?[]const u8 {
+    var cur = c;
+    var root: ?[]const u8 = null;
+    // Linear threads are one level deep; the bound only guards against loops.
+    for (0..8) |_| {
+        const parent_id = (cur.parent orelse break).id;
+        cur = for (all) |p| {
+            if (std.mem.eql(u8, p.id, parent_id)) break p;
+        } else break;
+        root = cur.id;
+    }
+    return root;
+}
+
+fn commentEntry(arena: std.mem.Allocator, c: CommentNode, reply: bool) !model.Entry {
+    const reactions = try arena.alloc(model.Reaction, c.reactions.len);
+    for (c.reactions, reactions) |r, *out| out.* = .{
+        .id = r.id,
+        .emoji = r.emoji,
+        .user_id = if (r.user) |u| u.id else "",
+    };
+    const actor = if (c.user) |u| u.displayName else if (c.botActor) |b| b.name orelse "integration" else if (c.externalUser) |e| e.name orelse "someone" else "someone";
+    return .{ .at = c.createdAt, .actor = actor, .what = .{ .comment = .{
+        .id = c.id,
+        .body = c.body,
+        .reply = reply,
+        .reactions = reactions,
+    } } };
+}
+
+fn earlier(_: void, a: model.Entry, b: model.Entry) bool {
+    // ISO-8601 UTC strings in one format sort in time order.
+    return std.mem.order(u8, a.at, b.at) == .lt;
 }
 
 fn firstErrorMessage(arena: std.mem.Allocator, body: []const u8) ?[]const u8 {
@@ -379,10 +517,11 @@ pub const Client = struct {
     pub const Error = DecodeError || error{ RequestFailed, HttpStatus };
 
     /// POST a query and return the raw response body (allocated in `arena`).
-    fn post(self: *Client, arena: std.mem.Allocator, query: []const u8, id: ?[]const u8, after: ?[]const u8, diag: *Diagnostic) Error![]const u8 {
+    /// `variables` is any struct; its fields become the GraphQL variables.
+    fn post(self: *Client, arena: std.mem.Allocator, query: []const u8, variables: anytype, diag: *Diagnostic) Error![]const u8 {
         const payload = try std.json.Stringify.valueAlloc(arena, .{
             .query = query,
-            .variables = .{ .id = id, .after = after },
+            .variables = variables,
         }, .{});
 
         var body: std.Io.Writer.Allocating = .init(arena);
@@ -409,7 +548,9 @@ pub const Client = struct {
     }
 
     pub fn favorites(self: *Client, arena: std.mem.Allocator, diag: *Diagnostic) Error![]tabs.Favorite {
-        const body = try self.post(arena, favorites_query, null, null, diag);
+        // `struct {}{}`, not `.{}`: an empty `.{}` is a tuple, which JSON
+        // writes as `[]`, and Linear wants an object.
+        const body = try self.post(arena, favorites_query, struct {}{}, diag);
         return decodeFavorites(arena, body, diag);
     }
 
@@ -429,6 +570,31 @@ pub const Client = struct {
         };
     }
 
+    /// Status changes and comments on one issue (by uuid or identifier).
+    pub fn activity(self: *Client, arena: std.mem.Allocator, issue_id: []const u8, diag: *Diagnostic) Error!model.Activity {
+        const body = try self.post(arena, activity_query, .{ .id = issue_id }, diag);
+        return decodeActivity(arena, body, diag);
+    }
+
+    /// Add your `emoji` (Linear's name for it, "+1") to a comment.
+    pub fn react(self: *Client, arena: std.mem.Allocator, comment_id: []const u8, emoji_name: []const u8, diag: *Diagnostic) Error!void {
+        const body = try self.post(arena, react_mutation, .{ .commentId = comment_id, .emoji = emoji_name }, diag);
+        const data = try decode(struct { reactionCreate: struct { success: bool } }, arena, body, diag);
+        if (!data.reactionCreate.success) return refused(diag);
+    }
+
+    /// Take back one of your reactions.
+    pub fn unreact(self: *Client, arena: std.mem.Allocator, reaction_id: []const u8, diag: *Diagnostic) Error!void {
+        const body = try self.post(arena, unreact_mutation, .{ .id = reaction_id }, diag);
+        const data = try decode(struct { reactionDelete: struct { success: bool } }, arena, body, diag);
+        if (!data.reactionDelete.success) return refused(diag);
+    }
+
+    fn refused(diag: *Diagnostic) error{ApiError} {
+        diag.message = "Linear didn't accept it";
+        return error.ApiError;
+    }
+
     fn allPages(self: *Client, arena: std.mem.Allocator, source: model.Source, diag: *Diagnostic) Error!Issues {
         const query, const id: ?[]const u8 = switch (source) {
             .my_issues => .{ my_issues_query, null },
@@ -440,7 +606,7 @@ pub const Client = struct {
         var name: ?[]const u8 = null;
         var cursor: ?[]const u8 = null;
         while (true) {
-            const body = try self.post(arena, query, id, cursor, diag);
+            const body = try self.post(arena, query, .{ .id = id, .after = cursor }, diag);
             const page = try decodePage(arena, source, body, diag);
             name = name orelse page.name;
             try all.appendSlice(arena, page.issues);
@@ -510,6 +676,52 @@ test "decodePage reads a single issue, or says it wasn't found" {
 }
 
 const testing = std.testing;
+
+test "decodeActivity: status changes and threads, oldest first, replies under their comment" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const a = try decodeActivity(arena.allocator(),
+        \\{"data":{"viewer":{"id":"me"},"issue":{
+        \\ "history":{"nodes":[
+        \\  {"createdAt":"2026-11-03T00:00:00Z","botActor":{"name":"GitHub"},
+        \\   "fromState":{"name":"In Progress","type":"started"},"toState":{"name":"In Review","type":"started"}},
+        \\  {"createdAt":"2026-11-02T12:00:00Z","actor":{"displayName":"drew"},"fromState":null,"toState":null},
+        \\  {"createdAt":"2026-11-01T00:00:00Z","actor":{"displayName":"drew"},
+        \\   "fromState":{"name":"Todo","type":"unstarted"},"toState":{"name":"In Progress","type":"started"}}
+        \\ ]},
+        \\ "comments":{"nodes":[
+        \\  {"id":"r2","body":"second reply","createdAt":"2026-11-04T00:00:00Z","parent":{"id":"c1"},"user":{"displayName":"ann"}},
+        \\  {"id":"c2","body":"later","createdAt":"2026-11-03T12:00:00Z","parent":null,"botActor":{"name":"Slack"}},
+        \\  {"id":"r1","body":"first reply","createdAt":"2026-11-02T06:00:00Z","parent":{"id":"c1"},"user":{"displayName":"bob"}},
+        \\  {"id":"c1","body":"hello","createdAt":"2026-11-02T00:00:00Z","parent":null,"user":{"displayName":"drew"},
+        \\   "reactions":[{"id":"x1","emoji":"+1","user":{"id":"me"}}]}
+        \\ ]}}}}
+    , &diag);
+    try testing.expectEqualStrings("me", a.viewer_id);
+    const want = [_][]const u8{ "status", "c1", "r1", "r2", "status", "c2" };
+    try testing.expectEqual(want.len, a.entries.len);
+    for (want, a.entries) |w, e| switch (e.what) {
+        .status => try testing.expectEqualStrings("status", w),
+        .comment => |c| try testing.expectEqualStrings(w, c.id),
+    };
+    try testing.expectEqualStrings("drew", a.entries[0].actor);
+    try testing.expectEqualStrings("GitHub", a.entries[4].actor);
+    try testing.expectEqualStrings("Slack", a.entries[5].actor);
+    try testing.expect(a.entries[2].what.comment.reply);
+    try testing.expect(!a.entries[1].what.comment.reply);
+
+    try testing.expectEqual(@as(usize, 4), a.commentCount());
+    const c1 = a.comment(0).?;
+    try testing.expectEqualStrings("x1", c1.reactionBy("me", "+1").?.id);
+    try testing.expectEqual(@as(?model.Reaction, null), c1.reactionBy("me", "tada"));
+    try testing.expectEqualStrings("c2", a.comment(3).?.id);
+    try testing.expectEqual(@as(?model.Comment, null), a.comment(4));
+
+    try testing.expectError(error.NotFound, decodeActivity(arena.allocator(),
+        \\{"data":{"viewer":{"id":"me"},"issue":null}}
+    , &diag));
+}
 
 test "decodeFavorites keeps issue views and projects, marks the rest unsupported" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

@@ -65,5 +65,10 @@
     // p opens and closes it either way.
     // .show_preview = true,
 
+    // Emoji offered when you react to a comment: press e in the preview,
+    // j/k to pick the comment, then 1-9 (pressing it again takes it back).
+    // Use names like "+1" and "tada", or paste the emoji. Up to nine.
+    // .reactions = .{ "+1", "heart", "tada", "eyes", "rocket", "white_check_mark" },
+
     // .show_my_issues = true,
 }

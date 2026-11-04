@@ -197,6 +197,7 @@ test {
     _ = @import("markdown.zig");
     _ = @import("preview.zig");
     _ = @import("images.zig");
+    _ = @import("emoji.zig");
 }
 
 test "sample config parses" {

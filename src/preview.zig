@@ -1,5 +1,6 @@
-//! The preview pane: issue fields plus the description rendered as Markdown,
-//! with inline images, scrolled independently of the list.
+//! The preview pane: issue fields, the description rendered as Markdown
+//! with inline images, then the issue's activity (status changes and
+//! comments). Scrolled independently of the list.
 //!
 //! How scrolling works: content is laid out top to bottom in "document
 //! rows". Each block is measured in an unclipped window (nothing drawn),
@@ -13,6 +14,8 @@ const vaxis = @import("vaxis");
 const model = @import("model.zig");
 const markdown = @import("markdown.zig");
 const sort = @import("sort.zig");
+const columns = @import("columns.zig");
+const emoji = @import("emoji.zig");
 const Window = vaxis.Window;
 const Style = vaxis.Style;
 const Segment = vaxis.Segment;
@@ -25,6 +28,16 @@ pub const ImageEntry = union(enum) {
 
 pub const ImageCache = std.StringHashMapUnmanaged(ImageEntry);
 
+/// What we know about the issue's activity so far.
+pub const ActivityView = union(enum) {
+    loading,
+    failed: []const u8,
+    ready: *const model.Activity,
+};
+
+/// Where a comment landed, in document rows.
+pub const CommentRows = struct { top: u16, height: u16 };
+
 pub const Input = struct {
     issue: model.Issue,
     scroll: u16,
@@ -34,13 +47,24 @@ pub const Input = struct {
     /// The terminal can show kitty graphics.
     graphics: bool,
     arena: std.mem.Allocator,
+    activity: ActivityView = .loading,
+    /// The comment picked for a reaction (counting comments from the top),
+    /// while the react panel is open.
+    react_target: ?usize = null,
 };
+
+/// The most the preview can scroll. Leaves room under u16 for the pane's own
+/// height: vaxis does its window math in u16, and a scroll near the top of
+/// that range overflows it.
+pub const max_scroll: u16 = std.math.maxInt(u16) / 2;
 
 pub const Output = struct {
     /// Height of everything, in rows (for clamping the scroll).
     total_rows: u16,
     /// Image URLs in this description that aren't in the cache yet.
     wanted: []const []const u8,
+    /// Each comment's position, top to bottom.
+    comments: []const CommentRows,
 };
 
 const accent: vaxis.Color = .{ .index = 141 };
@@ -82,14 +106,9 @@ pub fn draw(pane: Window, in: Input) Output {
         r.text(&.{.{ .text = f[1], .style = f[2] }}, 11, .none);
     }
 
-    const blocks = markdown.parse(in.arena, issue.description) catch &.{};
-    var prev: ?markdown.Block.Kind = null;
-    for (blocks) |b| {
-        if (prev == null or needsGap(prev.?, b.kind)) r.gap();
-        r.block(b);
-        prev = b.kind;
-    }
-    return .{ .total_rows = r.row, .wanted = r.wanted.items };
+    r.markdownBody(issue.description, true);
+    r.activity();
+    return .{ .total_rows = r.row, .wanted = r.wanted.items, .comments = r.comments.items };
 }
 
 fn orDash(s: []const u8) []const u8 {
@@ -139,6 +158,7 @@ const Renderer = struct {
     /// Next free document row.
     row: u16 = 0,
     wanted: std.ArrayList([]const u8) = .empty,
+    comments: std.ArrayList(CommentRows) = .empty,
 
     fn gap(r: *Renderer) void {
         if (r.row > 0) r.row += 1;
@@ -205,6 +225,141 @@ const Renderer = struct {
             },
             .image => r.image(b),
         }
+    }
+
+    /// Markdown blocks, with a blank row between them (and before the first
+    /// one too, when `gap_before`).
+    fn markdownBody(r: *Renderer, src: []const u8, gap_before: bool) void {
+        const blocks = markdown.parse(r.in.arena, src) catch &.{};
+        var prev: ?markdown.Block.Kind = null;
+        for (blocks) |b| {
+            if (if (prev) |p| needsGap(p, b.kind) else gap_before) r.gap();
+            r.block(b);
+            prev = b.kind;
+        }
+    }
+
+    /// Draw what follows `x` columns further right, until `outdent`.
+    fn indentBy(r: *Renderer, x: u16) [2]Window {
+        const saved = [2]Window{ r.doc, r.tall };
+        r.doc = r.doc.child(.{ .x_off = x });
+        r.tall = r.tall.child(.{ .x_off = x });
+        return saved;
+    }
+
+    fn outdent(r: *Renderer, saved: [2]Window) void {
+        r.doc, r.tall = saved;
+    }
+
+    fn fmt(r: *Renderer, comptime f: []const u8, args: anytype) []const u8 {
+        return std.fmt.allocPrint(r.in.arena, f, args) catch "";
+    }
+
+    fn ago(r: *Renderer, iso: []const u8) []const u8 {
+        const buf = r.in.arena.create(columns.TimeBuf) catch return "";
+        const t = columns.ago(buf, iso, r.in.now);
+        return if (t.len > 0) r.fmt("{s} ago", .{t}) else "";
+    }
+
+    /// "── Activity ─────" across the pane.
+    fn heading(r: *Renderer, label: []const u8) void {
+        if (r.visible(r.row, 1)) {
+            const res = r.doc.print(&.{.{ .text = label, .style = .{ .fg = accent, .bold = true } }}, .{ .row_offset = r.row, .col_offset = 3, .wrap = .none });
+            var x: u16 = 0;
+            while (x < r.doc.width) : (x += 1) {
+                if (x == 2) x = res.col + 1;
+                if (x >= r.doc.width) break;
+                r.doc.writeCell(x, r.row, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = dim });
+            }
+        }
+        r.row += 1;
+    }
+
+    fn activity(r: *Renderer) void {
+        r.gap();
+        r.heading("Activity");
+        const a = switch (r.in.activity) {
+            .loading => return r.text(&.{.{ .text = "Loading…", .style = dim }}, 0, .none),
+            .failed => |msg| return r.text(&.{.{ .text = r.fmt("Couldn't load it: {s}", .{msg}), .style = err_style }}, 0, .word),
+            .ready => |a| a,
+        };
+        if (a.entries.len == 0) return r.text(&.{.{ .text = "Nothing yet.", .style = dim }}, 0, .none);
+
+        var prev_status = false;
+        for (a.entries) |e| switch (e.what) {
+            .status => |s| {
+                // A run of status changes stays together; comments get room.
+                if (!prev_status) r.gap();
+                prev_status = true;
+                r.text(&.{
+                    .{ .text = "• ", .style = dim },
+                    .{ .text = e.actor },
+                    .{ .text = " moved it from ", .style = dim },
+                    .{ .text = s.from, .style = stateStyle(s.from_type) },
+                    .{ .text = " to ", .style = dim },
+                    .{ .text = s.to, .style = stateStyle(s.to_type) },
+                    .{ .text = r.fmt("  {s}", .{r.ago(e.at)}), .style = dim },
+                }, 0, .word);
+            },
+            .comment => |c| {
+                prev_status = false;
+                r.gap();
+                r.comment(a.*, e, c);
+            },
+        };
+    }
+
+    fn comment(r: *Renderer, a: model.Activity, e: model.Entry, c: model.Comment) void {
+        const index = r.comments.items.len;
+        const picked = r.in.react_target == index;
+        const bar: Style = if (picked) .{ .fg = accent, .bold = true } else dim;
+
+        const saved = r.indentBy(if (c.reply) 4 else 0);
+        defer r.outdent(saved);
+        const top = r.row;
+
+        r.text(&.{
+            .{ .text = if (c.reply) "↳ " else "", .style = dim },
+            .{ .text = e.actor, .style = .{ .bold = true, .fg = if (picked) accent else .default } },
+            .{ .text = r.fmt("  {s}", .{r.ago(e.at)}), .style = dim },
+            .{ .text = if (picked) "  ◀ reacting to this" else "", .style = .{ .fg = accent } },
+        }, 0, .word);
+
+        const inner = r.indentBy(2);
+        r.markdownBody(c.body, false);
+        if (c.reactions.len > 0) r.reactions(a, c);
+        r.outdent(inner);
+
+        // A bar down the left of the body ties it to its author.
+        var y = top + 1;
+        while (y < r.row) : (y += 1) {
+            if (r.visible(y, 1)) r.doc.writeCell(0, y, .{ .char = .{ .grapheme = if (picked) "┃" else "│", .width = 1 }, .style = bar });
+        }
+        r.comments.append(r.in.arena, .{ .top = top, .height = r.row - top }) catch {};
+    }
+
+    /// "👍 2  🎉 1", yours highlighted, in the order they were first used.
+    fn reactions(r: *Renderer, a: model.Activity, c: model.Comment) void {
+        var segs: std.ArrayList(Segment) = .empty;
+        for (c.reactions, 0..) |rx, i| {
+            const first = for (c.reactions[0..i]) |p| {
+                if (std.mem.eql(u8, p.emoji, rx.emoji)) break false;
+            } else true;
+            if (!first) continue;
+            var count: usize = 0;
+            for (c.reactions) |p| {
+                if (std.mem.eql(u8, p.emoji, rx.emoji)) count += 1;
+            }
+            const mine = c.reactionBy(a.viewer_id, rx.emoji) != null;
+            const look = emoji.glyph(rx.emoji) orelse r.fmt(":{s}:", .{rx.emoji});
+            segs.append(r.in.arena, .{
+                .text = r.fmt(" {s} {d} ", .{ look, count }),
+                .style = if (mine) .{ .fg = accent, .bg = .{ .index = 237 } } else .{ .bg = .{ .index = 235 } },
+            }) catch return;
+            segs.append(r.in.arena, .{ .text = " " }) catch return;
+        }
+        r.gap();
+        r.text(segs.items, 0, .word);
     }
 
     fn segments(r: *Renderer, spans: []const markdown.Span, base: Style) []const Segment {
