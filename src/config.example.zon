@@ -48,5 +48,9 @@
     // Hide tabs (by name or id), e.g. a favorite you don't want here.
     // .hide = .{"Blocked Triage"},
 
+    // Refresh the tab you're looking at every this many seconds (0 = off).
+    // Switching tabs or pressing r refreshes right away and restarts the wait.
+    // .refresh_seconds = 120,
+
     // .show_my_issues = true,
 }

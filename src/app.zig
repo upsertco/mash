@@ -25,6 +25,9 @@ pub const Event = union(enum) {
     action_done: *ActionResult,
     image_done: *ImageResult,
     status_timeout: u32,
+    /// The background refresh timer went off. Carries the timer's id so a
+    /// timer that was replaced (tab switch, `r`) can be ignored.
+    refresh_due: u32,
 };
 
 /// A downloaded image, ready to send to the terminal (or why it failed).
@@ -208,6 +211,12 @@ pub const App = struct {
     favorites_failed: bool = false,
     quit: bool = false,
 
+    /// The running background refresh timer, if any. Kept as a `Future`
+    /// (not in `group`) so it can be canceled on its own when it restarts.
+    refresh_timer: ?std.Io.Future(void) = null,
+    /// Bumped every time the timer restarts; see `Event.refresh_due`.
+    refresh_id: u32 = 0,
+
     /// Rows the preview is scrolled down. Reset when the selection changes.
     preview_scroll: u16 = 0,
     /// The issue the preview last showed (gpa-owned copy of its uuid).
@@ -253,11 +262,13 @@ pub const App = struct {
             self.reload(self.tabs.items.len - 1);
         }
         self.spawn(fetchTask, .{ self, FetchResult.Kind.favorites, 0 });
+        self.restartRefreshTimer();
     }
 
     pub fn deinit(self: *App) void {
         // Cancel running fetches/actions and wait for them to finish, then
         // free any results they posted that we never handled.
+        self.stopRefreshTimer();
         self.group.cancel(self.io);
         while (self.loop.tryEvent() catch null) |ev| self.discard(ev);
         for (self.tabs.items) |*t| t.deinit(self.gpa);
@@ -435,6 +446,35 @@ pub const App = struct {
         };
     }
 
+    /// Refresh the active tab now and start the timer over.
+    fn refreshActive(self: *App) void {
+        if (self.activeTab()) |t| {
+            // Already on its way; don't start a second fetch.
+            if (t.state != .loading) self.reload(self.active);
+        }
+        self.restartRefreshTimer();
+    }
+
+    fn restartRefreshTimer(self: *App) void {
+        self.stopRefreshTimer();
+        const secs = self.cfg.file.refresh_seconds;
+        if (secs == 0) return; // turned off in config
+        self.refresh_id +%= 1;
+        self.refresh_timer = self.io.concurrent(refreshTimer, .{ self, self.refresh_id, secs }) catch null;
+    }
+
+    fn stopRefreshTimer(self: *App) void {
+        // Wakes the timer's sleep with error.Canceled and waits for it to
+        // return. On a timer that already fired, this just cleans up.
+        if (self.refresh_timer) |*f| f.cancel(self.io);
+        self.refresh_timer = null;
+    }
+
+    fn refreshTimer(self: *App, id: u32, secs: u32) void {
+        self.io.sleep(.fromSeconds(secs), .awake) catch return; // canceled
+        self.loop.postEvent(.{ .refresh_due = id }) catch {};
+    }
+
     fn statusTimer(self: *App, id: u32) void {
         self.io.sleep(.fromSeconds(3), .awake) catch return;
         self.loop.postEvent(.{ .status_timeout = id }) catch {};
@@ -459,6 +499,7 @@ pub const App = struct {
             .status_timeout => |id| if (id == self.status.id and self.status.kind == .ok) {
                 self.status.kind = .none;
             },
+            .refresh_due => |id| if (id == self.refresh_id) self.refreshActive(),
             .mouse => |m| self.onMouse(m),
             .image_done => |res| self.onImage(res),
             .winsize => {}, // handled in main, which owns the screen
@@ -631,7 +672,7 @@ pub const App = struct {
         } else if (key.matches('p', .{})) {
             self.show_preview = !self.show_preview;
         } else if (key.matches('r', .{})) {
-            if (tab != null) self.reload(self.active);
+            self.refreshActive();
         } else if (key.matches('/', .{})) {
             if (tab) |t| {
                 self.input.clearRetainingCapacity();
@@ -644,7 +685,7 @@ pub const App = struct {
                 try t.rebuild(self.gpa, t.selectedUuid());
             }
         } else if (digit(key)) |n| {
-            if (n >= 1 and n <= self.tabs.items.len) self.active = n - 1;
+            if (n >= 1 and n <= self.tabs.items.len) self.selectTab(n - 1);
         } else {
             for (self.cfg.actions) |a| {
                 if (key.matches(a.key[0], .{})) return self.runAction(a);
@@ -663,7 +704,15 @@ pub const App = struct {
         const n = self.tabs.items.len;
         if (n == 0) return;
         const next = @mod(@as(isize, @intCast(self.active)) + delta, @as(isize, @intCast(n)));
-        self.active = @intCast(next);
+        self.selectTab(@intCast(next));
+    }
+
+    /// Switch to tab `index`. A tab you switch to is refreshed straight away
+    /// and the background timer starts over for it.
+    fn selectTab(self: *App, index: usize) void {
+        if (index == self.active) return;
+        self.active = index;
+        self.refreshActive();
     }
 
     fn runAction(self: *App, a: action.Action) !void {

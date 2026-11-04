@@ -24,6 +24,10 @@ pub const File = struct {
     /// Starting sort for particular tabs. Project tabs otherwise start
     /// grouped by milestone; everything else in Linear's order.
     sort: []const SortRule = &.{},
+    /// Seconds between background refreshes of the tab you're looking at.
+    /// Switching tabs or pressing `r` refreshes now and restarts the wait.
+    /// 0 turns background refresh off.
+    refresh_seconds: u32 = 120,
 };
 
 pub const SortRule = struct {
@@ -53,6 +57,9 @@ pub const default_actions = [_]Action{
     .{ .name = "copy-id", .key = "y", .command = "printf %s {{id}} | pbcopy" },
     .{ .name = "copy-branch", .key = "b", .command = "printf %s {{branch}} | pbcopy" },
 };
+
+/// Shorter waits risk Linear's API rate limit.
+pub const min_refresh_seconds = 15;
 
 /// Keys the app itself uses. Actions can't take these.
 pub const reserved_keys = "jkhlgG[]123456789prs/q?";
@@ -109,6 +116,8 @@ fn validate(arena: std.mem.Allocator, file: File) error{OutOfMemory}!Result {
         if ((t.view == null) == (t.project == null))
             return fail(arena, "tabs: each entry needs exactly one of .view or .project", .{});
     }
+    if (file.refresh_seconds != 0 and file.refresh_seconds < min_refresh_seconds)
+        return fail(arena, "refresh_seconds: use 0 (off) or at least {d}, got {d}", .{ min_refresh_seconds, file.refresh_seconds });
 
     // Merge: user actions, then built-ins that are neither disabled nor
     // shadowed by a user action on the same key.
@@ -242,6 +251,15 @@ test "sort rules parse; an unknown sort is an error" {
     try testing.expectEqual(SortBy.sla, ok.file.sort[0].by);
     const bad = try parseTest(&arena, ".{ .sort = .{ .{ .tab = \"x\", .by = .soonest } } }");
     try testing.expect(bad == .err);
+}
+
+test "refresh_seconds: default, off, and too short" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(@as(u32, 120), (try parseTest(&arena, ".{}")).ok.file.refresh_seconds);
+    try testing.expectEqual(@as(u32, 0), (try parseTest(&arena, ".{ .refresh_seconds = 0 }")).ok.file.refresh_seconds);
+    const short = try parseTest(&arena, ".{ .refresh_seconds = 5 }");
+    try testing.expect(std.mem.indexOf(u8, short.err, "at least 15") != null);
 }
 
 test extractId {

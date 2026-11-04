@@ -294,6 +294,8 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
     for (app.cfg.actions) |a| hint(win, &col, frame, a.key, a.name, key_style);
     hint(win, &col, frame, "/", "filter", key_style);
     hint(win, &col, frame, "s", "sort", key_style);
+    const loading = if (app.activeTab()) |t| t.state == .loading else false;
+    hint(win, &col, frame, "r", if (loading) "refreshing…" else "refresh", key_style);
     hint(win, &col, frame, "p", "preview", key_style);
     hint(win, &col, frame, "?", "help", key_style);
 }
