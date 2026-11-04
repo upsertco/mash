@@ -22,6 +22,8 @@ pub const TabSpec = struct {
     fixed_label: bool = false,
     /// How the tab is sorted when it opens.
     sort: model.SortBy = .linear,
+    /// Columns in the list, left to right.
+    columns: []const model.Column = &model.default_columns,
 
     fn id(self: TabSpec) []const u8 {
         return switch (self.source) {
@@ -101,6 +103,16 @@ pub fn build(arena: std.mem.Allocator, file: config.File, favorites: []const Fav
         }
     }
 
+    // Columns: "*" rules first, then rules naming the tab, so those win.
+    for (list.items) |*tab| {
+        for (file.columns) |rule| {
+            if (std.mem.eql(u8, rule.tab, "*")) tab.columns = rule.show;
+        }
+        for (file.columns) |rule| {
+            if (tab.matchesName(rule.tab)) tab.columns = rule.show;
+        }
+    }
+
     return list.items;
 }
 
@@ -169,6 +181,22 @@ test "starting sort: projects by milestone, others Linear order, config override
     try testing.expectEqual(model.SortBy.milestone, tabs[1].sort);
     try testing.expectEqual(model.SortBy.linear, tabs[2].sort);
     try testing.expectEqual(model.SortBy.sla, tabs[3].sort);
+}
+
+test "columns: default, star rule for all tabs, a named tab wins in any order" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const plain = try build(arena.allocator(), .{}, &favs);
+    try testing.expectEqualSlices(model.Column, &model.default_columns, plain[0].columns);
+
+    const file: config.File = .{ .columns = &.{
+        .{ .tab = "unblocked triage", .show = &.{ .id, .title, .sla, .age } },
+        .{ .tab = "*", .show = &.{ .id, .title } },
+    } };
+    const tabs = try build(arena.allocator(), file, &favs);
+    // My Issues | Room Queue | Blocked Triage | Unblocked Triage
+    try testing.expectEqualSlices(model.Column, &.{ .id, .title }, tabs[0].columns);
+    try testing.expectEqualSlices(model.Column, &.{ .id, .title, .sla, .age }, tabs[3].columns);
 }
 
 test "My Issues can be turned off" {

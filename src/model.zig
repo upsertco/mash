@@ -43,6 +43,10 @@ pub const Issue = struct {
     sla_breaches_at: []const u8 = "",
     /// ISO-8601 UTC, like `sla_breaches_at`.
     updated_at: []const u8 = "",
+    /// ISO-8601 UTC. How old the issue is.
+    created_at: []const u8 = "",
+    /// The assignee's display name; "" when unassigned.
+    assignee: []const u8 = "",
     /// The project milestone, if the issue has one.
     milestone: ?Milestone = null,
 };
@@ -78,6 +82,30 @@ pub const SortBy = enum {
         };
     }
 };
+
+/// A column in the issue list. Config names them as enum literals
+/// (`.sla`, `.age`, ...), so these names are part of the config format.
+pub const Column = enum {
+    id,
+    /// Stretches to fill whatever width the other columns leave.
+    title,
+    status,
+    priority,
+    /// Time until the SLA runs out, or how long ago it did.
+    sla,
+    /// Time since the issue was created.
+    age,
+    /// Time since the issue last changed.
+    updated,
+    project,
+    milestone,
+    team,
+    cycle,
+    assignee,
+};
+
+/// What a tab shows when config doesn't say otherwise.
+pub const default_columns = [_]Column{ .id, .title, .status, .priority };
 
 /// Where a tab's issues come from.
 pub const Source = union(enum) {

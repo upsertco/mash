@@ -4,6 +4,7 @@ const std = @import("std");
 const Action = @import("action.zig").Action;
 const action = @import("action.zig");
 const SortBy = @import("model.zig").SortBy;
+const Column = @import("model.zig").Column;
 
 /// The shape of config.zon. Every field has a default, so an empty `.{}`
 /// (or no file at all) is a valid config.
@@ -24,6 +25,9 @@ pub const File = struct {
     /// Starting sort for particular tabs. Project tabs otherwise start
     /// grouped by milestone; everything else in Linear's order.
     sort: []const SortRule = &.{},
+    /// Which columns particular tabs show, left to right. A rule for tab
+    /// "*" sets the default for every tab; a rule naming a tab wins over it.
+    columns: []const ColumnRule = &.{},
     /// Seconds between background refreshes of the tab you're looking at.
     /// Switching tabs or pressing `r` refreshes now and restarts the wait.
     /// 0 turns background refresh off.
@@ -35,6 +39,13 @@ pub const SortRule = struct {
     tab: []const u8,
     /// .linear, .sla, .milestone, .priority or .updated
     by: SortBy,
+};
+
+pub const ColumnRule = struct {
+    /// Tab name or id, or "*" for every tab.
+    tab: []const u8,
+    /// e.g. .{ .id, .title, .sla, .age, .status, .priority }
+    show: []const Column,
 };
 
 pub const TabEntry = struct {
@@ -115,6 +126,14 @@ fn validate(arena: std.mem.Allocator, file: File) error{OutOfMemory}!Result {
     for (file.tabs) |t| {
         if ((t.view == null) == (t.project == null))
             return fail(arena, "tabs: each entry needs exactly one of .view or .project", .{});
+    }
+    for (file.columns) |rule| {
+        if (rule.show.len == 0)
+            return fail(arena, "columns for \"{s}\": .show needs at least one column", .{rule.tab});
+        for (rule.show, 0..) |c, i| {
+            if (std.mem.indexOfScalar(Column, rule.show[0..i], c) != null)
+                return fail(arena, "columns for \"{s}\": .{s} is listed twice", .{ rule.tab, @tagName(c) });
+        }
     }
     if (file.refresh_seconds != 0 and file.refresh_seconds < min_refresh_seconds)
         return fail(arena, "refresh_seconds: use 0 (off) or at least {d}, got {d}", .{ min_refresh_seconds, file.refresh_seconds });
@@ -251,6 +270,20 @@ test "sort rules parse; an unknown sort is an error" {
     try testing.expectEqual(SortBy.sla, ok.file.sort[0].by);
     const bad = try parseTest(&arena, ".{ .sort = .{ .{ .tab = \"x\", .by = .soonest } } }");
     try testing.expect(bad == .err);
+}
+
+test "column rules parse; empty, repeated and unknown columns are errors" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ok = (try parseTest(&arena, ".{ .columns = .{ .{ .tab = \"Unblocked Triage\", .show = .{ .id, .title, .sla, .age } } } }")).ok;
+    try testing.expectEqualSlices(Column, &.{ .id, .title, .sla, .age }, ok.file.columns[0].show);
+
+    const empty = try parseTest(&arena, ".{ .columns = .{ .{ .tab = \"x\", .show = .{} } } }");
+    try testing.expect(std.mem.indexOf(u8, empty.err, "at least one column") != null);
+    const twice = try parseTest(&arena, ".{ .columns = .{ .{ .tab = \"x\", .show = .{ .sla, .id, .sla } } } }");
+    try testing.expect(std.mem.indexOf(u8, twice.err, ".sla is listed twice") != null);
+    const unknown = try parseTest(&arena, ".{ .columns = .{ .{ .tab = \"x\", .show = .{.colour} } } }");
+    try testing.expect(unknown == .err);
 }
 
 test "refresh_seconds: default, off, and too short" {

@@ -48,6 +48,15 @@
     // Hide tabs (by name or id), e.g. a favorite you don't want here.
     // .hide = .{"Blocked Triage"},
 
+    // Columns per tab, left to right. "*" sets the default for every tab;
+    // a rule naming a tab wins over it. The title stretches to fill.
+    // Available: .id .title .status .priority .sla .age .updated
+    //            .project .milestone .team .cycle .assignee
+    // Default: .{ .id, .title, .status, .priority }
+    // .columns = .{
+    //     .{ .tab = "Unblocked Triage", .show = .{ .id, .title, .sla, .age, .status, .priority } },
+    // },
+
     // Refresh the tab you're looking at every this many seconds (0 = off).
     // Switching tabs or pressing r refreshes right away and restarts the wait.
     // .refresh_seconds = 120,

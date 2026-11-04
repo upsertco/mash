@@ -7,6 +7,7 @@ const model = @import("model.zig");
 const app_mod = @import("app.zig");
 const config = @import("config.zig");
 const sort = @import("sort.zig");
+const columns = @import("columns.zig");
 const preview = @import("preview.zig");
 const App = app_mod.App;
 const Tab = app_mod.Tab;
@@ -31,7 +32,7 @@ fn stateStyle(t: model.StateType) Style {
     };
 }
 
-fn priorityText(p: u8) struct { []const u8, Style } {
+fn priorityText(p: u8) Cell {
     return switch (p) {
         1 => .{ "!!!", err_style },
         2 => .{ "!! ", .{ .fg = .{ .index = 209 } } },
@@ -187,21 +188,31 @@ fn drawList(t: *Tab, win: Window, frame: Frame) void {
         return;
     }
 
-    // Column widths: ID fits the longest identifier; status is fixed.
-    var id_w: u16 = 4;
-    for (issues) |i| id_w = @max(id_w, @as(u16, @intCast(@min(i.identifier.len, 14))));
-    const status_w: u16 = 13;
-    const pri_w: u16 = 3;
-    const gap: u16 = 2;
-    const fixed = 2 + id_w + gap + gap + status_w + gap + pri_w;
-    const title_w: u16 = if (win.width > fixed) win.width - fixed else 0;
+    // Each column is as wide as its widest cell (up to a cap), measured over
+    // all the tab's issues so widths don't jump while scrolling. The title
+    // takes whatever is left.
+    var natural_buf: [std.enums.values(model.Column).len]u16 = undefined;
+    const cols = t.spec.columns[0..@min(t.spec.columns.len, natural_buf.len)];
+    const natural = natural_buf[0..cols.len];
+    for (cols, natural) |c, *w| {
+        w.* = @intCast(columns.header(c).len);
+        if (c == .title) continue;
+        for (issues) |issue| w.* = @max(w.*, win.gwidth(cell(c, issue, false, frame)[0]));
+        w.* = @min(w.*, columns.maxWidth(c));
+    }
+    var placed_buf: [natural_buf.len]columns.Placed = undefined;
+    const placed = columns.layout(&placed_buf, cols, natural, win.width);
 
-    _ = win.printSegment(.{ .text = frame.fmt("  {[0]s:<[1]}  {[2]s}", .{ "ID", id_w, "Title" }), .style = dim }, .{ .wrap = .none });
-    _ = win.printSegment(.{ .text = "Status", .style = dim }, .{ .col_offset = 2 + id_w + gap + title_w + gap, .wrap = .none });
-    // Which sort is active, right-aligned over the title column.
+    for (placed) |p| {
+        _ = win.child(.{ .x_off = p.col, .width = p.width }).printSegment(.{ .text = columns.header(p.column), .style = dim }, .{ .wrap = .none });
+    }
+    // Which sort is active: right-aligned over the title, when there's room.
     const sort_label = frame.fmt("sort: {s} (s)", .{t.sort_by.label()});
-    const sort_col = (2 + id_w + gap + title_w) -| @as(u16, @intCast(sort_label.len));
-    _ = win.printSegment(.{ .text = sort_label, .style = dim }, .{ .col_offset = sort_col, .wrap = .none });
+    for (placed) |p| if (p.column == .title) {
+        const sort_col = (p.col + p.width) -| @as(u16, @intCast(sort_label.len));
+        if (sort_col > p.col + columns.header(.title).len + 1)
+            _ = win.printSegment(.{ .text = sort_label, .style = dim }, .{ .col_offset = sort_col, .wrap = .none });
+    };
     // Views can mix projects, so their milestone headers name the project too.
     const show_project = t.spec.source != .project;
 
@@ -230,23 +241,48 @@ fn drawList(t: *Tab, win: Window, frame: Frame) void {
         if (is_sel) line.fill(.{ .style = .{ .bg = sel_bg } });
 
         const bg: vaxis.Color = if (is_sel) sel_bg else .default;
-        var col: u16 = 0;
         _ = line.printSegment(.{ .text = if (is_sel) "▌ " else "  ", .style = .{ .fg = accent, .bg = bg } }, .{ .wrap = .none });
-        col += 2;
-        var ids = id_style;
-        ids.bg = bg;
-        _ = line.child(.{ .x_off = col, .width = id_w }).printSegment(.{ .text = issue.identifier, .style = ids }, .{ .wrap = .none });
-        col += id_w + gap;
-        _ = line.child(.{ .x_off = col, .width = title_w }).printSegment(.{ .text = issue.title, .style = .{ .bg = bg, .bold = is_sel } }, .{ .wrap = .none });
-        col += title_w + gap;
-        var ss = stateStyle(issue.state_type);
-        ss.bg = bg;
-        _ = line.child(.{ .x_off = col, .width = status_w }).printSegment(.{ .text = issue.status, .style = ss }, .{ .wrap = .none });
-        col += status_w + gap;
-        const ptext, var pstyle = priorityText(issue.priority);
-        pstyle.bg = bg;
-        _ = line.child(.{ .x_off = col, .width = pri_w }).printSegment(.{ .text = ptext, .style = pstyle }, .{ .wrap = .none });
+        for (placed) |p| {
+            const text, var style = cell(p.column, issue, is_sel, frame);
+            style.bg = bg;
+            _ = line.child(.{ .x_off = p.col, .width = p.width }).printSegment(.{ .text = text, .style = style }, .{ .wrap = .none });
+        }
     }
+}
+
+const Cell = struct { []const u8, Style };
+
+/// What one column shows for an issue, and how it looks.
+fn cell(c: model.Column, issue: model.Issue, selected: bool, frame: Frame) Cell {
+    const plain: Style = .{ .fg = .{ .index = 250 } };
+    return switch (c) {
+        .id => .{ issue.identifier, id_style },
+        .title => .{ issue.title, .{ .bold = selected } },
+        .status => .{ issue.status, stateStyle(issue.state_type) },
+        .priority => priorityText(issue.priority),
+        .sla => blk: {
+            // From the frame arena: vaxis reads the text later, at render.
+            const buf = frame.arena.create(columns.TimeBuf) catch break :blk .{ "", plain };
+            const s = columns.sla(buf, issue.sla_breaches_at, frame.now) orelse break :blk .{ "", plain };
+            break :blk .{ s.text, switch (s.state) {
+                .ok => plain,
+                .soon => err_style,
+                .breached => .{ .fg = err_style.fg, .bold = true },
+            } };
+        },
+        .age => .{ timeAgo(issue.created_at, frame), plain },
+        .updated => .{ timeAgo(issue.updated_at, frame), dim },
+        .project => .{ issue.project, dim },
+        .milestone => .{ if (issue.milestone) |m| m.name else "", dim },
+        .team => .{ issue.team, dim },
+        .cycle => .{ issue.cycle, dim },
+        .assignee => .{ issue.assignee, plain },
+    };
+}
+
+fn timeAgo(iso: []const u8, frame: Frame) []const u8 {
+    const buf = frame.arena.create(columns.TimeBuf) catch return "";
+    return columns.ago(buf, iso, frame.now);
 }
 
 fn drawGroupHeader(line: Window, h: sort.Header, show_project: bool, frame: Frame) void {

@@ -177,6 +177,7 @@ test {
     _ = @import("app.zig");
     _ = @import("ui.zig");
     _ = @import("sort.zig");
+    _ = @import("columns.zig");
     _ = @import("markdown.zig");
     _ = @import("preview.zig");
     _ = @import("images.zig");
