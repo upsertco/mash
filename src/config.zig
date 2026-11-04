@@ -32,6 +32,9 @@ pub const File = struct {
     /// Switching tabs or pressing `r` refreshes now and restarts the wait.
     /// 0 turns background refresh off.
     refresh_seconds: u32 = 120,
+    /// Open the preview pane when ltui starts. Off by default; `p` opens
+    /// and closes it either way.
+    show_preview: bool = false,
 };
 
 pub const SortRule = struct {
@@ -284,6 +287,13 @@ test "column rules parse; empty, repeated and unknown columns are errors" {
     try testing.expect(std.mem.indexOf(u8, twice.err, ".sla is listed twice") != null);
     const unknown = try parseTest(&arena, ".{ .columns = .{ .{ .tab = \"x\", .show = .{.colour} } } }");
     try testing.expect(unknown == .err);
+}
+
+test "show_preview: off by default, can start open" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expect(!(try parseTest(&arena, ".{}")).ok.file.show_preview);
+    try testing.expect((try parseTest(&arena, ".{ .show_preview = true }")).ok.file.show_preview);
 }
 
 test "refresh_seconds: default, off, and too short" {

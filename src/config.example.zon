@@ -61,5 +61,9 @@
     // Switching tabs or pressing r refreshes right away and restarts the wait.
     // .refresh_seconds = 120,
 
+    // The preview pane starts closed. Set this to true to open it at startup.
+    // p opens and closes it either way.
+    // .show_preview = true,
+
     // .show_my_issues = true,
 }

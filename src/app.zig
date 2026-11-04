@@ -206,7 +206,8 @@ pub const App = struct {
     active: usize = 0,
     mode: enum { normal, filter, help } = .normal,
     input: vaxis.widgets.TextInput,
-    show_preview: bool = true,
+    /// Starts from config's `show_preview`; `p` toggles it.
+    show_preview: bool = false,
     status: Status = .{},
     favorites_failed: bool = false,
     quit: bool = false,
@@ -251,6 +252,7 @@ pub const App = struct {
             .loop = loop,
             .cfg = cfg,
             .input = .init(gpa),
+            .show_preview = cfg.file.show_preview,
         };
     }
 
