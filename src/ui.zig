@@ -112,7 +112,8 @@ fn drawPreview(app: *App, issue: model.Issue, pane: Window, frame: Frame) []cons
         app.preview_uuid.appendSlice(app.gpa, issue.uuid) catch {};
         app.preview_scroll = 0;
     }
-    const content = pane.child(.{ .x_off = 1, .width = pane.width -| 2 });
+    // A column of margin each side, and a blank row above the footer.
+    const content = pane.child(.{ .x_off = 1, .width = pane.width -| 2, .height = pane.height -| 1 });
     var out = preview.draw(content, .{
         .issue = issue,
         .scroll = app.preview_scroll,
