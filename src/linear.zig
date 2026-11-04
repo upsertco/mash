@@ -21,19 +21,20 @@ const page_size = 100;
 
 // ---------------------------------------------------------------- queries
 
-const issue_fields =
-    \\pageInfo { hasNextPage endCursor }
-    \\nodes {
-    \\  id identifier title url branchName priority description
-    \\  slaBreachesAt updatedAt createdAt
-    \\  assignee { displayName }
-    \\  state { name type }
-    \\  team { key }
-    \\  project { name }
-    \\  projectMilestone { name sortOrder }
-    \\  cycle { number name }
-    \\}
+/// Everything we read from one issue.
+const node_fields =
+    \\id identifier title url branchName priority description
+    \\slaBreachesAt updatedAt createdAt
+    \\assignee { displayName }
+    \\state { name type }
+    \\team { key }
+    \\project { name }
+    \\projectMilestone { name sortOrder }
+    \\cycle { number name }
 ;
+
+/// One page of an issue connection.
+const issue_fields = "pageInfo { hasNextPage endCursor } nodes {" ++ node_fields ++ "}";
 
 const open_states = "filter: { state: { type: { nin: [\"completed\", \"canceled\", \"duplicate\"] } } }";
 
@@ -60,6 +61,9 @@ const view_query =
 const project_query =
     "query($id: String!, $after: String) { project(id: $id) { name issues(first: " ++
     std.fmt.comptimePrint("{d}", .{page_size}) ++ ", after: $after, " ++ open_states ++ ") {" ++ issue_fields ++ "} } }";
+
+/// `issue(id:)` takes the uuid or the identifier (`PMS-123`).
+const issue_query = "query($id: String!) { issue(id: $id) {" ++ node_fields ++ "} }";
 
 // ---------------------------------------------------------------- response shapes
 
@@ -108,6 +112,7 @@ const FavoritesData = struct {
 const MyIssuesData = struct { viewer: struct { assignedIssues: Connection } };
 const ViewData = struct { customView: ?struct { name: []const u8, issues: Connection } = null };
 const ProjectData = struct { project: ?struct { name: []const u8, issues: Connection } = null };
+const IssueData = struct { issue: ?IssueNode = null };
 
 // ---------------------------------------------------------------- decoding
 
@@ -165,6 +170,13 @@ pub const Page = struct {
 pub fn decodePage(arena: std.mem.Allocator, source: model.Source, body: []const u8, diag: *Diagnostic) DecodeError!Page {
     var name: ?[]const u8 = null;
     const conn: Connection = switch (source) {
+        // A single issue reads like a page with one node and nothing after it.
+        .issue => blk: {
+            const node = (try decode(IssueData, arena, body, diag)).issue orelse return notFound(diag);
+            const one = try arena.alloc(IssueNode, 1);
+            one[0] = node;
+            break :blk .{ .pageInfo = .{ .hasNextPage = false }, .nodes = one };
+        },
         .my_issues => (try decode(MyIssuesData, arena, body, diag)).viewer.assignedIssues,
         .view => blk: {
             const v = (try decode(ViewData, arena, body, diag)).customView orelse return notFound(diag);
@@ -410,10 +422,19 @@ pub const Client = struct {
 
     /// Fetch every page for `source`, up to `max_issues`.
     pub fn issues(self: *Client, arena: std.mem.Allocator, source: model.Source, diag: *Diagnostic) Error!Issues {
+        return self.allPages(arena, source, diag) catch |err| {
+            // Linear's own wording for a wrong issue id is "Entity not found: Issue".
+            if (source == .issue and std.mem.startsWith(u8, diag.message, "Entity not found")) return notFound(diag);
+            return err;
+        };
+    }
+
+    fn allPages(self: *Client, arena: std.mem.Allocator, source: model.Source, diag: *Diagnostic) Error!Issues {
         const query, const id: ?[]const u8 = switch (source) {
             .my_issues => .{ my_issues_query, null },
             .view => |v| .{ view_query, v },
             .project => |p| .{ project_query, p },
+            .issue => |i| .{ issue_query, i },
         };
         var all: std.ArrayList(Issue) = .empty;
         var name: ?[]const u8 = null;
@@ -434,7 +455,59 @@ pub const Client = struct {
     }
 };
 
+/// The issue identifier in `arg`, upper-cased: `pms-123`, `PMS-123`, or a
+/// Linear URL like `https://linear.app/acme/issue/PMS-123/some-title`.
+/// null when `arg` is neither.
+pub fn issueRef(arena: std.mem.Allocator, arg: []const u8) !?[]const u8 {
+    var ref = arg;
+    if (std.mem.indexOf(u8, arg, "/issue/")) |i| {
+        ref = arg[i + "/issue/".len ..];
+        if (std.mem.indexOfAny(u8, ref, "/?#")) |end| ref = ref[0..end];
+    }
+    // TEAM-123: a team key of letters and digits starting with a letter,
+    // a dash, then the number.
+    const dash = std.mem.indexOfScalar(u8, ref, '-') orelse return null;
+    const team = ref[0..dash];
+    const number = ref[dash + 1 ..];
+    if (team.len == 0 or !std.ascii.isAlphabetic(team[0])) return null;
+    for (team) |c| if (!std.ascii.isAlphanumeric(c)) return null;
+    if (number.len == 0) return null;
+    for (number) |c| if (!std.ascii.isDigit(c)) return null;
+    return try std.ascii.allocUpperString(arena, ref);
+}
+
 // ---------------------------------------------------------------- tests
+
+test issueRef {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("PMS-123", (try issueRef(a, "PMS-123")).?);
+    try testing.expectEqualStrings("PMS-123", (try issueRef(a, "pms-123")).?);
+    try testing.expectEqualStrings("PMS-11574", (try issueRef(a, "https://linear.app/acme/issue/PMS-11574/innsist-load-fields")).?);
+    try testing.expectEqualStrings("PMS-11574", (try issueRef(a, "https://linear.app/acme/issue/PMS-11574")).?);
+    try testing.expectEqualStrings("A1B-7", (try issueRef(a, "a1b-7")).?);
+    for ([_][]const u8{ "--list", "PMS", "PMS-", "-123", "PMS-12a", "1PMS-2", "https://linear.app/acme/project/x" }) |bad| {
+        try testing.expectEqual(@as(?[]const u8, null), try issueRef(a, bad));
+    }
+}
+
+test "decodePage reads a single issue, or says it wasn't found" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const page = try decodePage(arena.allocator(), .{ .issue = "PMS-1" },
+        \\{"data":{"issue":{"id":"u1","identifier":"PMS-1","title":"One","url":"u","branchName":"b",
+        \\ "state":{"name":"Todo","type":"unstarted"},"team":{"key":"PMS"}}}}
+    , &diag);
+    try testing.expectEqual(@as(usize, 1), page.issues.len);
+    try testing.expectEqualStrings("PMS-1", page.issues[0].identifier);
+    try testing.expectEqual(@as(?[]const u8, null), page.next_cursor);
+
+    try testing.expectError(error.NotFound, decodePage(arena.allocator(), .{ .issue = "PMS-1" },
+        \\{"data":{"issue":null}}
+    , &diag));
+}
 
 const testing = std.testing;
 

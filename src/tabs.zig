@@ -28,7 +28,7 @@ pub const TabSpec = struct {
     fn id(self: TabSpec) []const u8 {
         return switch (self.source) {
             .my_issues => "my_issues",
-            .view, .project => |v| v,
+            .view, .project, .issue => |v| v,
         };
     }
 

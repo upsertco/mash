@@ -112,6 +112,8 @@ pub const Source = union(enum) {
     my_issues,
     view: []const u8,
     project: []const u8,
+    /// One issue, by identifier (`PMS-123`). From `ltui PMS-123`.
+    issue: []const u8,
 };
 
 test "SortBy.next wraps around" {

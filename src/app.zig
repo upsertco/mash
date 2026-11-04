@@ -208,6 +208,12 @@ pub const App = struct {
     input: vaxis.widgets.TextInput,
     /// Starts from config's `show_preview`; `p` toggles it.
     show_preview: bool = false,
+    /// The preview fills the screen in place of the list. Enter opens it,
+    /// esc goes back.
+    fullscreen: bool = false,
+    /// The issue given on the command line (`ltui PMS-123`), upper-cased.
+    /// Set by main before `start`; it gets a tab of its own, after the rest.
+    open_issue: ?[]const u8 = null,
     status: Status = .{},
     favorites_failed: bool = false,
     quit: bool = false,
@@ -258,13 +264,29 @@ pub const App = struct {
 
     /// Show the tabs we know about before favorites arrive, and start loading.
     pub fn start(self: *App) !void {
-        const specs = try tabs.build(self.arena, self.cfg.file, &.{});
+        const specs = try self.buildSpecs(&.{});
         for (specs) |spec| {
             try self.tabs.append(self.gpa, .{ .spec = spec, .sort_by = spec.sort });
             self.reload(self.tabs.items.len - 1);
         }
+        // Opened with an issue: start on its tab, reading it full screen.
+        if (self.open_issue != null) {
+            self.active = self.tabs.items.len - 1;
+            self.fullscreen = true;
+        }
         self.spawn(fetchTask, .{ self, FetchResult.Kind.favorites, 0 });
         self.restartRefreshTimer();
+    }
+
+    /// The tabs from config and favorites, plus the command-line issue's tab.
+    fn buildSpecs(self: *App, favs: []const tabs.Favorite) ![]tabs.TabSpec {
+        const specs = try tabs.build(self.arena, self.cfg.file, favs);
+        const id = self.open_issue orelse return specs;
+        // `specs` is arena memory, so growing it by one just copies it.
+        const all = try self.arena.alloc(tabs.TabSpec, specs.len + 1);
+        @memcpy(all[0..specs.len], specs);
+        all[specs.len] = .{ .label = id, .source = .{ .issue = id }, .fixed_label = true };
+        return all;
     }
 
     pub fn deinit(self: *App) void {
@@ -354,7 +376,7 @@ pub const App = struct {
             else => return,
         };
         const over_preview = if (self.preview_area) |a| m.col >= 0 and @as(u16, @intCast(m.col)) >= a.col else false;
-        if (over_preview) {
+        if (self.fullscreen or over_preview) {
             self.scrollPreview(step);
         } else if (self.activeTab()) |t| {
             t.moveBy(if (step > 0) 1 else -1);
@@ -563,7 +585,7 @@ pub const App = struct {
             .name = try self.arena.dupe(u8, f.name),
             .sort_order = f.sort_order,
         };
-        const specs = try tabs.build(self.arena, self.cfg.file, copied);
+        const specs = try self.buildSpecs(copied);
 
         const active_source = if (self.activeTab()) |t| t.spec.source else null;
         var old = self.tabs;
@@ -634,9 +656,36 @@ pub const App = struct {
         try tab.rebuild(self.gpa, tab.selectedUuid());
     }
 
+    /// Keys that mean something different while the preview is full screen:
+    /// moving keys scroll it instead. Returns false for keys that work the
+    /// same either way.
+    fn onFullscreenKey(self: *App, key: vaxis.Key) bool {
+        const Key = vaxis.Key;
+        const page: i32 = if (self.preview_area) |a| @max(1, a.height -| 2) else 10;
+        if (key.matches(Key.escape, .{}) or key.matches(Key.enter, .{})) {
+            self.fullscreen = false;
+        } else if (key.matches('j', .{}) or key.matches(Key.down, .{})) {
+            self.scrollPreview(1);
+        } else if (key.matches('k', .{}) or key.matches(Key.up, .{})) {
+            self.scrollPreview(-1);
+        } else if (key.matches(Key.space, .{}) or key.matches(Key.page_down, .{})) {
+            self.scrollPreview(page);
+        } else if (key.matches(Key.page_up, .{})) {
+            self.scrollPreview(-page);
+        } else if (key.matches('g', .{}) or key.matches(Key.home, .{})) {
+            self.preview_scroll = 0;
+        } else if (key.matches('G', .{}) or key.matches(Key.end, .{})) {
+            // Clamped to the last screenful when drawn.
+            self.preview_scroll = std.math.maxInt(u16);
+        } else return false;
+        return true;
+    }
+
     fn onNormalKey(self: *App, key: vaxis.Key) !void {
         const tab = self.activeTab();
         const Key = vaxis.Key;
+
+        if (self.fullscreen and self.onFullscreenKey(key)) return;
 
         if (key.matches('q', .{})) {
             self.quit = true;
@@ -673,6 +722,8 @@ pub const App = struct {
             self.switchTab(-1);
         } else if (key.matches('p', .{})) {
             self.show_preview = !self.show_preview;
+        } else if (key.matches(Key.enter, .{})) {
+            self.fullscreen = true;
         } else if (key.matches('r', .{})) {
             self.refreshActive();
         } else if (key.matches('/', .{})) {
@@ -765,6 +816,7 @@ fn sourceEql(a: model.Source, b: model.Source) bool {
         .my_issues => b == .my_issues,
         .view => |id| b == .view and std.mem.eql(u8, id, b.view),
         .project => |id| b == .project and std.mem.eql(u8, id, b.project),
+        .issue => |id| b == .issue and std.mem.eql(u8, id, b.issue),
     };
 }
 

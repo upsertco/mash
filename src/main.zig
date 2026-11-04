@@ -9,9 +9,11 @@ const ui = @import("ui.zig");
 const usage =
     \\ltui - a terminal launchpad for your Linear issues
     \\
-    \\Usage: ltui [option]
+    \\Usage: ltui [option] [ISSUE]
     \\
     \\  (no option)      open the TUI
+    \\  ISSUE            open the TUI on one issue, full screen: PMS-123 or its
+    \\                   Linear URL (esc goes back to the list)
     \\  --list           print each tab and its issues, without the TUI
     \\  --print-config   print a commented sample config
     \\  --help           show this help
@@ -36,6 +38,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer stdout.flush() catch {};
 
     var list_mode = false;
+    var open_issue: ?[]const u8 = null;
     var args = init.minimal.args.iterate();
     _ = args.next(); // program name
     while (args.next()) |arg| {
@@ -47,8 +50,14 @@ pub fn main(init: std.process.Init) !u8 {
             return 0;
         } else if (std.mem.eql(u8, arg, "--list")) {
             list_mode = true;
+        } else if (try linear.issueRef(arena, arg)) |id| {
+            if (open_issue != null) {
+                std.debug.print("ltui: give one issue at a time\n", .{});
+                return 2;
+            }
+            open_issue = id;
         } else {
-            std.debug.print("ltui: unknown option {s}\n\n{s}", .{ arg, usage });
+            std.debug.print("ltui: {s} isn't an option or an issue (like PMS-123)\n\n{s}", .{ arg, usage });
             return 2;
         }
     }
@@ -80,8 +89,14 @@ pub fn main(init: std.process.Init) !u8 {
     defer client.deinit();
     client.prepare();
 
-    if (list_mode) return listTabs(arena, &client, cfg, stdout);
-    try runTui(init, &client, cfg);
+    if (list_mode) {
+        if (open_issue != null) {
+            std.debug.print("ltui: --list shows tabs; leave out the issue\n", .{});
+            return 2;
+        }
+        return listTabs(arena, &client, cfg, stdout);
+    }
+    try runTui(init, &client, cfg, open_issue);
     return 0;
 }
 
@@ -113,7 +128,7 @@ fn listTabs(arena: std.mem.Allocator, client: *linear.Client, cfg: config.Config
     return 0;
 }
 
-fn runTui(init: std.process.Init, client: *linear.Client, cfg: config.Config) !void {
+fn runTui(init: std.process.Init, client: *linear.Client, cfg: config.Config, open_issue: ?[]const u8) !void {
     const gpa = init.gpa;
     const io = init.io;
 
@@ -142,6 +157,7 @@ fn runTui(init: std.process.Init, client: *linear.Client, cfg: config.Config) !v
     app.vx = &vx;
     app.tty = writer;
     app.graphics = vx.caps.kitty_graphics;
+    app.open_issue = open_issue;
     try app.start();
 
     // Memory for text formatted while drawing one frame; reset every frame.

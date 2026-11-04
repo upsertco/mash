@@ -68,6 +68,20 @@ pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) []
     const footer = win.child(.{ .y_off = @intCast(win.height - 1), .height = 1 });
 
     const tab = app.activeTab();
+    if (app.fullscreen) {
+        var wanted: []const []const u8 = &.{};
+        if (tab) |t| {
+            if (t.selected()) |issue| {
+                wanted = drawPreview(app, issue, body.child(.{ .x_off = 1, .width = body.width -| 2 }), frame);
+            } else {
+                // Nothing to read yet: loading, failed, or an empty tab.
+                drawList(t, body, frame);
+            }
+        }
+        drawFooter(app, footer, frame);
+        if (app.mode == .help) drawHelp(app, win);
+        return wanted;
+    }
     const preview_w: u16 = if (app.show_preview and win.width >= 90) @max(36, win.width * 2 / 5) else 0;
     const list_win = body.child(.{ .width = body.width - preview_w });
 
@@ -150,7 +164,11 @@ fn drawTabBar(app: *App, win: Window, frame: Frame) void {
     // tab on screen when there are more tabs than fit.
     const labels = frame.arena.alloc([]const u8, app.tabs.items.len) catch return;
     for (app.tabs.items, labels, 0..) |*t, *l, i| {
-        const star: []const u8 = if (t.spec.source == .my_issues) "" else "★ ";
+        // Starred: it came from your Linear favorites (or config).
+        const star: []const u8 = switch (t.spec.source) {
+            .my_issues, .issue => "",
+            .view, .project => "★ ",
+        };
         l.* = frame.fmt(" {d} {s}{s} ({s}) ", .{ i + 1, star, t.label(), countText(t, frame) });
     }
     var first: usize = 0;
@@ -328,12 +346,23 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
         }
     }.put;
     for (app.cfg.actions) |a| hint(win, &col, frame, a.key, a.name, key_style);
+    if (app.fullscreen) {
+        hint(win, &col, frame, "esc", "back to list", key_style);
+        hint(win, &col, frame, "j/k", "scroll", key_style);
+        hint(win, &col, frame, "r", if (loadingActive(app)) "refreshing…" else "refresh", key_style);
+        hint(win, &col, frame, "?", "help", key_style);
+        return;
+    }
     hint(win, &col, frame, "/", "filter", key_style);
     hint(win, &col, frame, "s", "sort", key_style);
-    const loading = if (app.activeTab()) |t| t.state == .loading else false;
-    hint(win, &col, frame, "r", if (loading) "refreshing…" else "refresh", key_style);
+    hint(win, &col, frame, "r", if (loadingActive(app)) "refreshing…" else "refresh", key_style);
     hint(win, &col, frame, "p", "preview", key_style);
+    hint(win, &col, frame, "enter", "full screen", key_style);
     hint(win, &col, frame, "?", "help", key_style);
+}
+
+fn loadingActive(app: *App) bool {
+    return if (app.activeTab()) |t| t.state == .loading else false;
 }
 
 fn drawHelp(app: *App, win: Window) void {
@@ -348,6 +377,7 @@ fn drawHelp(app: *App, win: Window) void {
         .{ "esc", "clear filter" },
         .{ "s", "next sort: Linear, SLA, milestone, priority, updated" },
         .{ "p", "toggle preview" },
+        .{ "enter", "full-screen preview (j/k scroll, esc back)" },
         .{ "r", "refresh this tab" },
         .{ "?", "this help" },
         .{ "q / ctrl-c", "quit" },
