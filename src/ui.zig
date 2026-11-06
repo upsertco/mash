@@ -97,14 +97,17 @@ pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) []
     return wanted;
 }
 
+const picker_rows = 6;
+
 /// The assign or status picker: a box in the middle, what you've typed on
 /// top and the options under it. The cursor row is highlighted; what the
 /// issue has now is marked "now".
 fn drawPicker(app: *App, win: Window, frame: Frame) void {
     const p = app.pick orelse return;
     const view = app.pickView(frame.arena);
+    // At most `picker_rows` options show at once; the rest scroll.
     const rows: usize = switch (view) {
-        .ready => |r| @max(r.total, 1),
+        .ready => |r| std.math.clamp(r.total, 1, picker_rows),
         .loading, .failed => 1,
     };
     const width: u16 = @min(win.width -| 4, 56);
