@@ -432,3 +432,116 @@ const Renderer = struct {
         r.row += rows;
     }
 };
+
+/// Kitty images are drawn above all text, so a box drawn over one would end
+/// up underneath it. This cuts every image around `box`: the parts above,
+/// below, left and right of it are placed on their own, and nothing is
+/// placed inside it. Call it before drawing the box.
+pub fn cutImages(box: Window) void {
+    const screen = box.screen;
+    const hole: Rect = .{
+        .x0 = @intCast(std.math.clamp(box.x_off, 0, screen.width)),
+        .y0 = @intCast(std.math.clamp(box.y_off, 0, screen.height)),
+        .x1 = @intCast(std.math.clamp(box.x_off + box.width, 0, screen.width)),
+        .y1 = @intCast(std.math.clamp(box.y_off + box.height, 0, screen.height)),
+    };
+    for (0..screen.height) |row| for (0..screen.width) |col| {
+        const cell = &screen.buf[row * screen.width + col];
+        const p = cell.image orelse continue;
+        // Only images placed with a size and a source region (the preview's).
+        const size = p.options.size orelse continue;
+        const clip = p.options.clip_region orelse continue;
+        const img: Rect = .{
+            .x0 = @intCast(col),
+            .y0 = @intCast(row),
+            .x1 = @intCast(col + (size.cols orelse continue)),
+            .y1 = @intCast(row + (size.rows orelse continue)),
+        };
+        const mid_y0 = @max(img.y0, hole.y0);
+        const mid_y1 = @min(img.y1, hole.y1);
+        if (mid_y0 >= mid_y1 or @max(img.x0, hole.x0) >= @min(img.x1, hole.x1)) continue;
+
+        cell.image = null;
+        const pieces = [_]Rect{
+            .{ .x0 = img.x0, .y0 = img.y0, .x1 = img.x1, .y1 = mid_y0 }, // above
+            .{ .x0 = img.x0, .y0 = mid_y0, .x1 = @min(img.x1, hole.x0), .y1 = mid_y1 }, // left
+            .{ .x0 = @max(img.x0, hole.x1), .y0 = mid_y0, .x1 = img.x1, .y1 = mid_y1 }, // right
+            .{ .x0 = img.x0, .y0 = mid_y1, .x1 = img.x1, .y1 = img.y1 }, // below
+        };
+        for (pieces) |piece| {
+            if (piece.x0 >= piece.x1 or piece.y0 >= piece.y1) continue;
+            // The same share of the source picture as of the cells.
+            const x = scale(piece.x0 - img.x0, piece.x1 - img.x0, img.x1 - img.x0, clip.x orelse 0, clip.width orelse continue);
+            const y = scale(piece.y0 - img.y0, piece.y1 - img.y0, img.y1 - img.y0, clip.y orelse 0, clip.height orelse continue);
+            var options = p.options;
+            options.size = .{ .rows = piece.y1 - piece.y0, .cols = piece.x1 - piece.x0 };
+            options.clip_region = .{ .x = x.start, .y = y.start, .width = x.len, .height = y.len };
+            screen.buf[@as(usize, piece.y0) * screen.width + piece.x0].image = .{ .img_id = p.img_id, .options = options };
+        }
+    };
+}
+
+/// Screen cells from (x0, y0) up to, not including, (x1, y1).
+const Rect = struct { x0: u16, y0: u16, x1: u16, y1: u16 };
+
+/// Cells [from, to) of `cells` map to which pixels of a source run of `len`
+/// pixels starting at `origin`?
+fn scale(from: u16, to: u16, cells: u16, origin: u16, len: u16) struct { start: u16, len: u16 } {
+    const a: u32 = @intCast(@as(u64, from) * len / cells);
+    const b: u32 = @intCast(@as(u64, to) * len / cells);
+    return .{ .start = @intCast(origin + a), .len = @intCast(@max(b - a, 1)) };
+}
+
+test "an image is cut around a box drawn over it" {
+    var screen = try vaxis.Screen.init(std.testing.allocator, .{ .rows = 20, .cols = 40, .x_pixel = 400, .y_pixel = 400 });
+    defer screen.deinit(std.testing.allocator);
+    const win: Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = 40, .height = 20, .screen = &screen };
+
+    // A 400x200 image filling 20 columns by 10 rows from (2, 3).
+    win.writeCell(2, 3, .{ .image = .{ .img_id = 7, .options = .{
+        .size = .{ .rows = 10, .cols = 20 },
+        .clip_region = .{ .x = 0, .y = 0, .width = 400, .height = 200 },
+    } } });
+    // A box over columns 6..16, rows 5..9.
+    cutImages(win.child(.{ .x_off = 6, .y_off = 5, .width = 10, .height = 4 }));
+
+    const Piece = struct { col: u16, row: u16, cols: u16, rows: u16, x: u16, y: u16, w: u16, h: u16 };
+    const want = [_]Piece{
+        .{ .col = 2, .row = 3, .cols = 20, .rows = 2, .x = 0, .y = 0, .w = 400, .h = 40 }, // above
+        .{ .col = 2, .row = 5, .cols = 4, .rows = 4, .x = 0, .y = 40, .w = 80, .h = 80 }, // left
+        .{ .col = 16, .row = 5, .cols = 6, .rows = 4, .x = 280, .y = 40, .w = 120, .h = 80 }, // right
+        .{ .col = 2, .row = 9, .cols = 20, .rows = 4, .x = 0, .y = 120, .w = 400, .h = 80 }, // below
+    };
+    var found: usize = 0;
+    for (0..screen.height) |row| for (0..screen.width) |col| {
+        const p = screen.readCell(@intCast(col), @intCast(row)).?.image orelse continue;
+        const got: Piece = .{
+            .col = @intCast(col),
+            .row = @intCast(row),
+            .cols = p.options.size.?.cols.?,
+            .rows = p.options.size.?.rows.?,
+            .x = p.options.clip_region.?.x.?,
+            .y = p.options.clip_region.?.y.?,
+            .w = p.options.clip_region.?.width.?,
+            .h = p.options.clip_region.?.height.?,
+        };
+        try std.testing.expect(found < want.len);
+        try std.testing.expectEqual(want[found], got);
+        try std.testing.expectEqual(@as(u32, 7), p.img_id);
+        found += 1;
+    };
+    try std.testing.expectEqual(want.len, found);
+}
+
+test "an image beside a box is left alone" {
+    var screen = try vaxis.Screen.init(std.testing.allocator, .{ .rows = 20, .cols = 40, .x_pixel = 400, .y_pixel = 400 });
+    defer screen.deinit(std.testing.allocator);
+    const win: Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = 40, .height = 20, .screen = &screen };
+    const placement: vaxis.Image.Placement = .{ .img_id = 1, .options = .{
+        .size = .{ .rows = 3, .cols = 10 },
+        .clip_region = .{ .x = 0, .y = 0, .width = 100, .height = 30 },
+    } };
+    win.writeCell(0, 0, .{ .image = placement });
+    cutImages(win.child(.{ .x_off = 10, .y_off = 0, .width = 5, .height = 5 }));
+    try std.testing.expectEqual(placement, screen.readCell(0, 0).?.image.?);
+}

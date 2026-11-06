@@ -118,6 +118,7 @@ fn drawPicker(app: *App, win: Window, frame: Frame) void {
         .width = width,
         .height = height,
     });
+    preview.cutImages(outer);
     const box = outer.child(.{ .border = .{ .where = .all, .style = .{ .fg = accent } } });
     box.fill(.{ .style = .{} });
     const title = switch (p.kind) {
@@ -513,13 +514,14 @@ fn drawHelp(app: *App, win: Window) void {
     };
     const height: u16 = @intCast(@min(win.height, core.len + app.cfg.actions.len + 6));
     const width: u16 = @min(win.width, 64);
-    const box = win.child(.{
+    const outer = win.child(.{
         .x_off = @intCast((win.width - width) / 2),
         .y_off = @intCast((win.height - height) / 2),
         .width = width,
         .height = height,
-        .border = .{ .where = .all, .style = .{ .fg = accent } },
     });
+    preview.cutImages(outer);
+    const box = outer.child(.{ .border = .{ .where = .all, .style = .{ .fg = accent } } });
     box.fill(.{ .style = .{} });
     var row: u16 = 0;
     _ = box.printSegment(.{ .text = " Keys", .style = .{ .bold = true } }, .{ .row_offset = row });
