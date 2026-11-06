@@ -16,6 +16,7 @@ const markdown = @import("markdown.zig");
 const sort = @import("sort.zig");
 const columns = @import("columns.zig");
 const emoji = @import("emoji.zig");
+const colors = @import("colors.zig");
 const Window = vaxis.Window;
 const Style = vaxis.Style;
 const Segment = vaxis.Segment;
@@ -90,7 +91,7 @@ pub fn draw(pane: Window, in: Input) Output {
     // this can't be a stack buffer.
     const sla = if (in.arena.alloc(u8, 64)) |buf| sort.slaText(buf, issue.sla_breaches_at, in.now) else |_| null;
     const fields = [_]struct { []const u8, []const u8, Style }{
-        .{ "Status", issue.status, stateStyle(issue.state_type) },
+        .{ "Status", issue.status, stateStyle(issue.state_type, issue.state_color) },
         .{ "Team", issue.team, .{} },
         .{ "Project", orDash(issue.project), .{} },
         .{ "Cycle", orDash(issue.cycle), .{} },
@@ -135,7 +136,10 @@ fn tallWindow(w: Window) Window {
     return t;
 }
 
-fn stateStyle(t: model.StateType) Style {
+/// A status in Linear's color for it, or, when there's none, a color for
+/// the kind of state it is.
+pub fn stateStyle(t: model.StateType, color: ?[3]u8) Style {
+    if (color) |c| return .{ .fg = .{ .rgb = colors.readable(c) } };
     return switch (t) {
         .started => .{ .fg = .{ .index = 179 } },
         .completed => .{ .fg = .{ .index = 114 } },
@@ -295,9 +299,9 @@ const Renderer = struct {
                     .{ .text = "• ", .style = dim },
                     .{ .text = e.actor },
                     .{ .text = " moved it from ", .style = dim },
-                    .{ .text = s.from, .style = stateStyle(s.from_type) },
+                    .{ .text = s.from, .style = stateStyle(s.from_type, s.from_color) },
                     .{ .text = " to ", .style = dim },
-                    .{ .text = s.to, .style = stateStyle(s.to_type) },
+                    .{ .text = s.to, .style = stateStyle(s.to_type, s.to_color) },
                     .{ .text = r.fmt("  {s}", .{r.ago(e.at)}), .style = dim },
                 }, 0, .word);
             },

@@ -22,16 +22,6 @@ const sel_bg: vaxis.Color = .{ .index = 236 };
 const err_style: Style = .{ .fg = .{ .index = 203 } };
 const ok_style: Style = .{ .fg = .{ .index = 114 } };
 
-fn stateStyle(t: model.StateType) Style {
-    return switch (t) {
-        .started => .{ .fg = .{ .index = 179 } }, // amber
-        .completed => .{ .fg = .{ .index = 114 } }, // green
-        .triage => .{ .fg = .{ .index = 209 } }, // orange
-        .unstarted => .{ .fg = .{ .index = 250 } },
-        .backlog, .canceled, .duplicate, .unknown => dim,
-    };
-}
-
 fn priorityText(p: u8) Cell {
     return switch (p) {
         1 => .{ "!!!", err_style },
@@ -318,7 +308,7 @@ fn cell(c: model.Column, issue: model.Issue, selected: bool, frame: Frame) Cell 
     return switch (c) {
         .id => .{ issue.identifier, id_style },
         .title => .{ issue.title, .{ .bold = selected } },
-        .status => .{ issue.status, stateStyle(issue.state_type) },
+        .status => .{ issue.status, preview.stateStyle(issue.state_type, issue.state_color) },
         .priority => priorityText(issue.priority),
         .sla => blk: {
             // From the frame arena: vaxis reads the text later, at render.

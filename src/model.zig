@@ -34,6 +34,8 @@ pub const Issue = struct {
     cycle: []const u8 = "",
     status: []const u8,
     state_type: StateType,
+    /// The state's color in Linear, when it has one.
+    state_color: ?[3]u8 = null,
     /// 0 = none, 1 = urgent, 2 = high, 3 = medium, 4 = low (Linear's scale).
     priority: u8 = 0,
     description: []const u8 = "",
@@ -86,8 +88,10 @@ pub const Entry = struct {
         status: struct {
             from: []const u8,
             from_type: StateType,
+            from_color: ?[3]u8 = null,
             to: []const u8,
             to_type: StateType,
+            to_color: ?[3]u8 = null,
         },
         comment: Comment,
     },

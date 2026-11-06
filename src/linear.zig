@@ -7,6 +7,7 @@
 const std = @import("std");
 const model = @import("model.zig");
 const tabs = @import("tabs.zig");
+const colors = @import("colors.zig");
 const Issue = model.Issue;
 
 pub const host = "api.linear.app";
@@ -26,7 +27,7 @@ const node_fields =
     \\id identifier title url branchName priority description
     \\slaBreachesAt updatedAt createdAt
     \\assignee { displayName }
-    \\state { name type }
+    \\state { name type color }
     \\team { key }
     \\project { name }
     \\projectMilestone { name sortOrder }
@@ -73,7 +74,7 @@ const activity_query =
     \\  issue(id: $id) {
     \\    history(first: 100) { nodes {
     \\      createdAt actor { displayName } botActor { name }
-    \\      fromState { name type } toState { name type }
+    \\      fromState { name type color } toState { name type color }
     \\    } }
     \\    comments(first: 100) { nodes {
     \\      id body createdAt parent { id }
@@ -116,7 +117,7 @@ const IssueNode = struct {
     updatedAt: []const u8 = "",
     createdAt: []const u8 = "",
     assignee: ?struct { displayName: []const u8 } = null,
-    state: struct { name: []const u8, type: []const u8 },
+    state: State,
     team: struct { key: []const u8 },
     project: ?struct { name: []const u8 } = null,
     projectMilestone: ?struct { name: []const u8, sortOrder: f64 } = null,
@@ -143,7 +144,7 @@ const IssueData = struct { issue: ?IssueNode = null };
 
 const Named = struct { name: ?[]const u8 = null };
 const Person = struct { displayName: []const u8 };
-const State = struct { name: []const u8, type: []const u8 };
+const State = struct { name: []const u8, type: []const u8, color: ?[]const u8 = null };
 
 const HistoryNode = struct {
     createdAt: []const u8,
@@ -264,6 +265,7 @@ pub fn decodePage(arena: std.mem.Allocator, source: model.Source, body: []const 
                 "",
             .status = n.state.name,
             .state_type = .parse(n.state.type),
+            .state_color = colors.parseHex(n.state.color),
             .priority = @intFromFloat(std.math.clamp(n.priority, 0, 4)),
             .description = n.description orelse "",
             .sla_breaches_at = n.slaBreachesAt orelse "",
@@ -296,8 +298,10 @@ pub fn decodeActivity(arena: std.mem.Allocator, body: []const u8, diag: *Diagnos
             .what = .{ .status = .{
                 .from = from.name,
                 .from_type = .parse(from.type),
+                .from_color = colors.parseHex(from.color),
                 .to = to.name,
                 .to_type = .parse(to.type),
+                .to_color = colors.parseHex(to.color),
             } },
         });
     }
@@ -710,7 +714,7 @@ test "decodeActivity: status changes and threads, oldest first, replies under th
         \\{"data":{"viewer":{"id":"me"},"issue":{
         \\ "history":{"nodes":[
         \\  {"createdAt":"2026-11-03T00:00:00Z","botActor":{"name":"GitHub"},
-        \\   "fromState":{"name":"In Progress","type":"started"},"toState":{"name":"In Review","type":"started"}},
+        \\   "fromState":{"name":"In Progress","type":"started"},"toState":{"name":"In Review","type":"started","color":"#0f783c"}},
         \\  {"createdAt":"2026-11-02T12:00:00Z","actor":{"displayName":"drew"},"fromState":null,"toState":null},
         \\  {"createdAt":"2026-11-01T00:00:00Z","actor":{"displayName":"drew"},
         \\   "fromState":{"name":"Todo","type":"unstarted"},"toState":{"name":"In Progress","type":"started"}}
@@ -735,6 +739,9 @@ test "decodeActivity: status changes and threads, oldest first, replies under th
     try testing.expectEqualStrings("Slack", a.entries[5].actor);
     try testing.expect(a.entries[2].what.comment.reply);
     try testing.expect(!a.entries[1].what.comment.reply);
+    const moved = a.entries[4].what.status;
+    try testing.expectEqual(@as(?[3]u8, null), moved.from_color);
+    try testing.expectEqual(@as(?[3]u8, .{ 0x0f, 0x78, 0x3c }), moved.to_color);
 
     try testing.expectEqual(@as(usize, 4), a.commentCount());
     const c1 = a.comment(0).?;
@@ -777,7 +784,7 @@ const view_page_fixture =
     \\   "state":{"name":"Triage","type":"triage"},"team":{"key":"PMS"},"project":null,"cycle":null},
     \\  {"id":"u2","identifier":"PMS-11581","title":"Room number missing","url":"https://linear.app/x/issue/PMS-11581",
     \\   "branchName":"drew/pms-11581-room","priority":0,"description":null,
-    \\   "state":{"name":"In Progress","type":"started"},"team":{"key":"PMS"},
+    \\   "state":{"name":"In Progress","type":"started","color":"#f2c94c"},"team":{"key":"PMS"},
     \\   "project":{"name":"RMS"},"cycle":{"number":48,"name":null},"extraField":"ignored",
     \\   "slaBreachesAt":"2026-11-06T13:02:09.878Z","updatedAt":"2026-11-02T10:00:00.000Z",
     \\   "createdAt":"2026-10-30T08:00:00.000Z","assignee":{"displayName":"drew"},
@@ -813,6 +820,8 @@ test "decodePage flattens issue nodes" {
     try testing.expectEqualStrings("drew", b.assignee);
     try testing.expectEqualStrings("", a.assignee);
     try testing.expectEqual(@as(?model.Milestone, null), a.milestone);
+    try testing.expectEqual(@as(?[3]u8, null), a.state_color);
+    try testing.expectEqual(@as(?[3]u8, .{ 0xf2, 0xc9, 0x4c }), b.state_color);
 }
 
 test "decodePage reports GraphQL errors and missing views" {
