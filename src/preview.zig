@@ -1,6 +1,8 @@
-//! The preview pane: issue fields, the description rendered as Markdown
-//! with inline images, then the issue's activity (status changes and
-//! comments). Scrolled independently of the list.
+//! The preview pane. A header pinned to the top (ID, title, and the fields
+//! that have a value, as icons), then two sections that scroll under it:
+//! the description rendered as Markdown with inline images, and the issue's
+//! activity (status changes and comments). Scrolled independently of the
+//! list.
 //!
 //! How scrolling works: content is laid out top to bottom in "document
 //! rows". Each block is measured in an unclipped window (nothing drawn),
@@ -60,8 +62,11 @@ pub const Input = struct {
 pub const max_scroll: u16 = std.math.maxInt(u16) / 2;
 
 pub const Output = struct {
-    /// Height of everything, in rows (for clamping the scroll).
+    /// Height of the scrolling part, in rows (for clamping the scroll).
     total_rows: u16,
+    /// Rows at the top that don't scroll (the header). The scrolling part
+    /// fills the rest of the pane.
+    pinned_rows: u16,
     /// Image URLs in this description that aren't in the cache yet.
     wanted: []const []const u8,
     /// Each comment's position, top to bottom.
@@ -73,47 +78,90 @@ const dim: Style = .{ .fg = .{ .index = 244 } };
 const err_style: Style = .{ .fg = .{ .index = 203 } };
 const code_bg: vaxis.Color = .{ .index = 236 };
 
-pub fn draw(pane: Window, in: Input) Output {
-    var r: Renderer = .{
-        .doc = pane.child(.{ .y_off = -@as(i17, in.scroll), .height = pane.height +| in.scroll }),
-        .tall = tallWindow(pane),
-        .scroll = in.scroll,
-        .view_h = pane.height,
-        .in = in,
+/// Nerd Font icons for the header fields (and the help screen's key).
+pub const icons = struct {
+    pub const assignee = "\u{F007}";
+    pub const team = "\u{F0C0}";
+    pub const project = "\u{F01A7}";
+    pub const milestone = "\u{F45D}";
+    pub const cycle = "\u{F021}";
+    pub const sla = "\u{F06D}";
+    pub const branch = "\u{F418}";
+    pub const urgent = "\u{F0029}";
+    pub const high = "\u{F08BE}";
+    pub const medium = "\u{F08BD}";
+    pub const low = "\u{F08BC}";
+};
+
+/// A shape for each kind of status, like Linear's.
+pub fn stateShape(t: model.StateType) []const u8 {
+    return switch (t) {
+        .triage => "◇",
+        .backlog => "◌",
+        .unstarted, .unknown => "○",
+        .started => "◐",
+        .completed => "●",
+        .canceled, .duplicate => "⊘",
     };
-
-    const issue = in.issue;
-    r.text(&.{.{ .text = issue.identifier, .style = .{ .fg = accent, .bold = true } }}, 0, .none);
-    r.text(&.{.{ .text = issue.title, .style = .{ .bold = true } }}, 0, .word);
-    r.gap();
-
-    // vaxis keeps pointers to printed text until the frame is rendered, so
-    // this can't be a stack buffer.
-    const sla = if (in.arena.alloc(u8, 64)) |buf| sort.slaText(buf, issue.sla_breaches_at, in.now) else |_| null;
-    const fields = [_]struct { []const u8, []const u8, Style }{
-        .{ "Status", issue.status, stateStyle(issue.state_type, issue.state_color) },
-        .{ "Team", issue.team, .{} },
-        .{ "Project", orDash(issue.project), .{} },
-        .{ "Cycle", orDash(issue.cycle), .{} },
-        .{ "Milestone", if (issue.milestone) |m| m.name else "—", .{} },
-        .{ "SLA", if (sla) |s| s.text else "—", if (sla != null and sla.?.urgent) err_style else .{} },
-        .{ "Branch", issue.branch, .{} },
-    };
-    for (fields) |f| {
-        r.text(&.{
-            .{ .text = f[0], .style = dim },
-        }, 0, .none);
-        r.row -= 1; // value goes on the same row as its label
-        r.text(&.{.{ .text = f[1], .style = f[2] }}, 11, .none);
-    }
-
-    r.markdownBody(issue.description, true);
-    r.activity();
-    return .{ .total_rows = r.row, .wanted = r.wanted.items, .comments = r.comments.items };
 }
 
-fn orDash(s: []const u8) []const u8 {
-    return if (s.len > 0) s else "—";
+/// One header field: an icon and its value.
+const Field = struct {
+    icon: []const u8,
+    value: []const u8,
+    style: Style = .{},
+    icon_style: Style = dim,
+};
+
+/// Linear's priority as a field, or null for "no priority".
+fn priorityField(p: u8) ?Field {
+    return switch (p) {
+        1 => .{ .icon = icons.urgent, .value = "Urgent", .style = err_style, .icon_style = err_style },
+        2 => .{ .icon = icons.high, .value = "High" },
+        3 => .{ .icon = icons.medium, .value = "Medium" },
+        4 => .{ .icon = icons.low, .value = "Low" },
+        else => null,
+    };
+}
+
+pub fn draw(pane: Window, in: Input) Output {
+    // The header sits in a box: a border, and a column of space inside it on
+    // each side. Measure it first (nothing is drawn while measuring).
+    var probe: Renderer = .init(pane.child(.{ .width = pane.width -| 4 }), in, 0);
+    probe.view_h = 0;
+    probe.title();
+    const title_h = probe.row;
+    probe.fields();
+    const full_h = probe.row + 2; // and the border above and below
+
+    // Pin all of it, unless that takes more than a third of the pane: then
+    // only the ID and title stay, and the fields scroll with the rest.
+    const pin_fields = full_h * 3 <= pane.height;
+    const pinned_h = @min(if (pin_fields) full_h else title_h + 2, pane.height);
+    const box = pane.child(.{ .height = pinned_h, .border = .{ .where = .all, .style = dim } });
+    var head: Renderer = .init(box.child(.{ .x_off = 1, .width = box.width -| 2 }), in, 0);
+    head.title();
+    if (pin_fields) head.fields();
+
+    var r: Renderer = .init(pane.child(.{ .y_off = pinned_h, .height = pane.height - pinned_h }), in, in.scroll);
+    if (!pin_fields) r.fields();
+    r.description();
+    r.activity();
+    return .{ .total_rows = r.row, .pinned_rows = pinned_h, .wanted = r.wanted.items, .comments = r.comments.items };
+}
+
+/// Columns `segs` take on one line.
+fn width(w: Window, segs: []const Segment) u16 {
+    return w.print(segs, .{ .wrap = .none, .commit = false }).col;
+}
+
+/// The longest start of `s` that's at most `n` bytes and doesn't cut a
+/// character in half.
+fn utf8Floor(s: []const u8, n: usize) usize {
+    if (n >= s.len) return s.len;
+    var i = n;
+    while (i > 0 and s[i] & 0xC0 == 0x80) i -= 1;
+    return i;
 }
 
 /// Blank line between blocks, except inside a run of list items, code
@@ -163,6 +211,107 @@ const Renderer = struct {
     row: u16 = 0,
     wanted: std.ArrayList([]const u8) = .empty,
     comments: std.ArrayList(CommentRows) = .empty,
+
+    /// Draws into `win`, scrolled down by `scroll` rows.
+    fn init(win: Window, in: Input, scroll: u16) Renderer {
+        return .{
+            .doc = win.child(.{ .y_off = -@as(i17, scroll), .height = win.height +| scroll }),
+            .tall = tallWindow(win),
+            .scroll = scroll,
+            .view_h = win.height,
+            .in = in,
+        };
+    }
+
+    /// The ID, then the title beside it (wrapping under itself).
+    fn title(r: *Renderer) void {
+        const issue = r.in.issue;
+        const id: []const Segment = &.{.{ .text = issue.identifier, .style = .{ .fg = accent, .bold = true } }};
+        const name: []const Segment = &.{.{ .text = issue.title, .style = .{ .bold = true } }};
+        const x = width(r.tall, id) + 2;
+        r.text(id, 0, .none);
+        // Too narrow to sit beside the ID: under it instead.
+        if (x + 12 > r.doc.width) return r.text(name, 0, .word);
+        r.row -= 1;
+        r.text(name, x, .word);
+    }
+
+    /// The fields that have a value, each an icon and its value, side by side
+    /// and wrapping onto more rows as needed. The branch gets its own row.
+    fn fields(r: *Renderer) void {
+        const issue = r.in.issue;
+        var list: [8]Field = undefined;
+        var n: usize = 0;
+
+        const status_style = stateStyle(issue.state_type, issue.state_color);
+        list[n] = .{ .icon = stateShape(issue.state_type), .value = issue.status, .style = status_style, .icon_style = status_style };
+        n += 1;
+        if (issue.assignee.len > 0) {
+            list[n] = .{ .icon = icons.assignee, .value = issue.assignee };
+            n += 1;
+        }
+        if (priorityField(issue.priority)) |f| {
+            list[n] = f;
+            n += 1;
+        }
+        if (issue.team.len > 0) {
+            list[n] = .{ .icon = icons.team, .value = issue.team };
+            n += 1;
+        }
+        if (issue.project.len > 0) {
+            list[n] = .{ .icon = icons.project, .value = issue.project };
+            n += 1;
+        }
+        if (issue.milestone) |m| {
+            list[n] = .{ .icon = icons.milestone, .value = m.name };
+            n += 1;
+        }
+        if (issue.cycle.len > 0) {
+            list[n] = .{ .icon = icons.cycle, .value = issue.cycle };
+            n += 1;
+        }
+        // vaxis keeps pointers to printed text until the frame is rendered,
+        // so this can't be a stack buffer.
+        const sla = if (r.in.arena.alloc(u8, 64)) |buf| sort.slaText(buf, issue.sla_breaches_at, r.in.now) else |_| null;
+        if (sla) |t| {
+            const style: Style = if (t.urgent) err_style else .{};
+            list[n] = .{ .icon = icons.sla, .value = t.text, .style = style, .icon_style = if (t.urgent) err_style else dim };
+            n += 1;
+        }
+
+        var col: u16 = 0;
+        for (list[0..n]) |f| {
+            const segs = r.in.arena.dupe(Segment, &.{
+                .{ .text = f.icon, .style = f.icon_style },
+                .{ .text = " " },
+                .{ .text = f.value, .style = f.style },
+            }) catch return;
+            const w = width(r.tall, segs);
+            if (col > 0 and col + w > r.doc.width) {
+                r.row += 1;
+                col = 0;
+            }
+            if (r.visible(r.row, 1))
+                _ = r.doc.print(segs, .{ .row_offset = r.row, .col_offset = col, .wrap = .none });
+            col += w + 3;
+        }
+        r.row += 1;
+
+        if (issue.branch.len > 0) {
+            // Cut short with "…" rather than wrapped; `b` copies all of it.
+            const room = r.doc.width -| 2;
+            const branch = if (issue.branch.len <= room) issue.branch else r.fmt("{s}…", .{issue.branch[0..utf8Floor(issue.branch, room -| 1)]});
+            r.text(&.{ .{ .text = icons.branch, .style = dim }, .{ .text = " " }, .{ .text = branch, .style = dim } }, 0, .none);
+        }
+    }
+
+    /// The description, under its heading; nothing at all when it's empty.
+    fn description(r: *Renderer) void {
+        if (std.mem.trim(u8, r.in.issue.description, " \t\r\n").len == 0) return;
+        r.gap();
+        r.heading("Description");
+        r.markdownBody(r.in.issue.description, true);
+    }
 
     fn gap(r: *Renderer) void {
         if (r.row > 0) r.row += 1;
@@ -544,4 +693,65 @@ test "an image beside a box is left alone" {
     win.writeCell(0, 0, .{ .image = placement });
     cutImages(win.child(.{ .x_off = 10, .y_off = 0, .width = 5, .height = 5 }));
     try std.testing.expectEqual(placement, screen.readCell(0, 0).?.image.?);
+}
+
+/// The text on one row of `screen`, for tests.
+fn rowText(arena: std.mem.Allocator, screen: *const vaxis.Screen, row: u16) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (0..screen.width) |col| {
+        const cell = screen.readCell(@intCast(col), row).?;
+        try out.appendSlice(arena, cell.char.grapheme);
+    }
+    return out.items;
+}
+
+fn testDraw(screen: *vaxis.Screen, arena: std.mem.Allocator, issue: model.Issue) Output {
+    const win: Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = screen };
+    const cache: ImageCache = .empty;
+    return draw(win, .{ .issue = issue, .scroll = 0, .now = 0, .images = &cache, .graphics = false, .arena = arena });
+}
+
+const test_issue: model.Issue = .{
+    .uuid = "u",
+    .identifier = "PMS-1",
+    .title = "Rooms not syncing",
+    .url = "",
+    .branch = "drew/pms-1-rooms",
+    .team = "PMS",
+    .status = "Todo",
+    .state_type = .unstarted,
+    .assignee = "Drew",
+    .description = "Some text.",
+};
+
+test "the header shows only fields with a value and stays pinned" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var screen = try vaxis.Screen.init(std.testing.allocator, .{ .rows = 30, .cols = 60, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(std.testing.allocator);
+
+    const out = testDraw(&screen, arena.allocator(), test_issue);
+    // Title, fields and branch, in a box.
+    try std.testing.expectEqual(@as(u16, 5), out.pinned_rows);
+    try std.testing.expect(std.mem.startsWith(u8, try rowText(arena.allocator(), &screen, 0), "╭─"));
+    try std.testing.expect(std.mem.startsWith(u8, try rowText(arena.allocator(), &screen, 1), "│ PMS-1"));
+    const fields_row = try rowText(arena.allocator(), &screen, 2);
+    try std.testing.expect(std.mem.indexOf(u8, fields_row, "○ Todo") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fields_row, icons.assignee ++ " Drew") != null);
+    // No project, cycle, priority, milestone or SLA on this issue.
+    for ([_][]const u8{ icons.project, icons.cycle, icons.milestone, icons.sla, icons.low, icons.urgent }) |icon|
+        try std.testing.expect(std.mem.indexOf(u8, fields_row, icon) == null);
+    try std.testing.expect(std.mem.startsWith(u8, try rowText(arena.allocator(), &screen, 4), "╰─"));
+}
+
+test "on a short pane only the ID and title stay pinned" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var screen = try vaxis.Screen.init(std.testing.allocator, .{ .rows = 9, .cols = 60, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(std.testing.allocator);
+
+    const out = testDraw(&screen, arena.allocator(), test_issue);
+    try std.testing.expectEqual(@as(u16, 3), out.pinned_rows);
+    // The fields scroll, at the top of the part under the box.
+    try std.testing.expect(std.mem.indexOf(u8, try rowText(arena.allocator(), &screen, 3), "○ Todo") != null);
 }

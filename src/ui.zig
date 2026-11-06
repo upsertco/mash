@@ -54,7 +54,8 @@ pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) []
 
     drawTabBar(app, win.child(.{ .height = 1 }), frame);
 
-    const body = win.child(.{ .y_off = 1, .height = win.height - 2 });
+    // A blank row between the tabs and what's under them.
+    const body = win.child(.{ .y_off = 2, .height = win.height - 3 });
     const footer = win.child(.{ .y_off = @intCast(win.height - 1), .height = 1 });
 
     const tab = app.activeTab();
@@ -194,15 +195,17 @@ fn drawPreview(app: *App, issue: model.Issue, pane: Window, frame: Frame) []cons
 
     // Don't scroll past the end, and bring the comment being reacted to into
     // view. Either changes what's on screen, so draw again (rare: only right
-    // after the content got shorter or the picked comment moved).
-    const max_scroll = out.total_rows -| content.height;
+    // after the content got shorter or the picked comment moved). Only the
+    // part under the pinned header scrolls.
+    const view_h = content.height -| out.pinned_rows;
+    const max_scroll = out.total_rows -| view_h;
     var scroll = @min(app.preview_scroll, max_scroll);
     if (app.mode == .react and app.react_follow) {
         app.react_follow = false;
         if (app.react_target < out.comments.len) {
             const c = out.comments[app.react_target];
-            const shown = @min(c.height, content.height);
-            if (c.top < scroll or c.top + shown > scroll + content.height)
+            const shown = @min(c.height, view_h);
+            if (c.top < scroll or c.top + shown > scroll + view_h)
                 scroll = @min(c.top -| 1, max_scroll); // a row of context above it
         }
     }
@@ -212,14 +215,14 @@ fn drawPreview(app: *App, issue: model.Issue, pane: Window, frame: Frame) []cons
         content.clear();
         out = preview.draw(content, in);
     }
-    app.preview_area = .{ .col = @intCast(content.x_off), .height = content.height };
+    app.preview_area = .{ .col = @intCast(content.x_off), .height = view_h };
     app.comment_rows.clearRetainingCapacity();
     app.comment_rows.appendSlice(app.gpa, out.comments) catch {};
     if (panel_h > 0) drawReactPanel(app, issue, pane.child(.{ .x_off = 1, .y_off = content.height, .width = content.width, .height = panel_h }), frame);
 
     if (app.preview_scroll > 0)
-        _ = content.printSegment(.{ .text = " ↑ ", .style = .{ .fg = .{ .index = 0 }, .bg = .{ .index = 244 } } }, .{ .col_offset = content.width -| 3, .wrap = .none });
-    if (out.total_rows > app.preview_scroll + content.height)
+        _ = content.printSegment(.{ .text = " ↑ ", .style = .{ .fg = .{ .index = 0 }, .bg = .{ .index = 244 } } }, .{ .row_offset = out.pinned_rows, .col_offset = content.width -| 3, .wrap = .none });
+    if (out.total_rows > app.preview_scroll + view_h)
         _ = content.printSegment(.{ .text = " ↓ more ", .style = .{ .fg = .{ .index = 0 }, .bg = .{ .index = 244 } } }, .{ .row_offset = content.height -| 1, .col_offset = content.width -| 8, .wrap = .none });
     return out.wanted;
 }
@@ -512,7 +515,11 @@ fn drawHelp(app: *App, win: Window) void {
         .{ "?", "this help" },
         .{ "q / ctrl-c", "quit" },
     };
-    const height: u16 = @intCast(@min(win.height, core.len + app.cfg.actions.len + 6));
+    const icon_key = [_][]const u8{
+        preview.icons.assignee ++ " assignee   " ++ preview.icons.team ++ " team   " ++ preview.icons.project ++ " project   " ++ preview.icons.milestone ++ " milestone",
+        preview.icons.cycle ++ " cycle   " ++ preview.icons.sla ++ " SLA   " ++ preview.icons.branch ++ " branch   " ++ preview.icons.high ++ " priority",
+    };
+    const height: u16 = @intCast(@min(win.height, core.len + icon_key.len + app.cfg.actions.len + 8));
     const width: u16 = @min(win.width, 64);
     const outer = win.child(.{
         .x_off = @intCast((win.width - width) / 2),
@@ -528,6 +535,13 @@ fn drawHelp(app: *App, win: Window) void {
     row += 1;
     for (core) |k| {
         helpRow(box, row, k[0], k[1]);
+        row += 1;
+    }
+    row += 1;
+    _ = box.printSegment(.{ .text = " Preview icons", .style = .{ .bold = true } }, .{ .row_offset = row });
+    row += 1;
+    for (icon_key) |line| {
+        _ = box.printSegment(.{ .text = line, .style = dim }, .{ .row_offset = row, .col_offset = 2, .wrap = .none });
         row += 1;
     }
     row += 1;
