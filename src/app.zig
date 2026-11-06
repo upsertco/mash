@@ -1081,10 +1081,12 @@ pub const App = struct {
     }
 
     /// Switch to tab `index`. A tab you switch to is refreshed straight away
-    /// and the background timer starts over for it.
+    /// and the background timer starts over for it. It opens on its list:
+    /// a full-screen preview belongs to the issue you were reading.
     fn selectTab(self: *App, index: usize) void {
         if (index == self.active) return;
         self.active = index;
+        self.fullscreen = false;
         self.refreshActive();
     }
 
