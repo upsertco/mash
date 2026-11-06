@@ -26,9 +26,9 @@ const page_size = 100;
 const node_fields =
     \\id identifier title url branchName priority description
     \\slaBreachesAt updatedAt createdAt
-    \\assignee { displayName }
-    \\state { name type color }
-    \\team { key }
+    \\assignee { id displayName }
+    \\state { id name type color }
+    \\team { id key }
     \\project { name }
     \\projectMilestone { name sortOrder }
     \\cycle { number name }
@@ -93,6 +93,39 @@ const react_mutation =
 
 const unreact_mutation = "mutation($id: String!) { reactionDelete(id: $id) { success } }";
 
+/// The workspace's people, a page at a time.
+const users_fields = "users(first: 250, after: $after, filter: { active: { eq: true } }) " ++
+    "{ pageInfo { hasNextPage endCursor } nodes { id name displayName } }";
+
+/// What the assign and status pickers offer for one team, with the first
+/// page of everyone else (more come from `users_query`).
+const choices_query =
+    \\query($id: String!, $after: String) {
+    \\  viewer { id }
+    \\  team(id: $id) {
+    \\    states(first: 100) { nodes { id name type color position } }
+    \\    members(first: 250) { nodes { id name displayName active } }
+    \\  }
+++ "  " ++ users_fields ++ "\n}";
+
+const users_query = "query($after: String) {" ++ users_fields ++ "}";
+
+/// Past this many people, stop asking for more (a few hundred is typical).
+const max_users = 2000;
+
+/// A null `$assigneeId` unassigns.
+const assign_mutation =
+    \\mutation($id: String!, $assigneeId: String) {
+    \\  issueUpdate(id: $id, input: { assigneeId: $assigneeId }) { success }
+    \\}
+;
+
+const move_mutation =
+    \\mutation($id: String!, $stateId: String!) {
+    \\  issueUpdate(id: $id, input: { stateId: $stateId }) { success }
+    \\}
+;
+
 // ---------------------------------------------------------------- response shapes
 
 /// Every GraphQL response: `data` on success, `errors` on failure (sometimes both).
@@ -116,9 +149,9 @@ const IssueNode = struct {
     slaBreachesAt: ?[]const u8 = null,
     updatedAt: []const u8 = "",
     createdAt: []const u8 = "",
-    assignee: ?struct { displayName: []const u8 } = null,
+    assignee: ?struct { id: []const u8 = "", displayName: []const u8 } = null,
     state: State,
-    team: struct { key: []const u8 },
+    team: struct { id: []const u8 = "", key: []const u8 },
     project: ?struct { name: []const u8 } = null,
     projectMilestone: ?struct { name: []const u8, sortOrder: f64 } = null,
     cycle: ?struct { number: f64, name: ?[]const u8 = null } = null,
@@ -144,7 +177,7 @@ const IssueData = struct { issue: ?IssueNode = null };
 
 const Named = struct { name: ?[]const u8 = null };
 const Person = struct { displayName: []const u8 };
-const State = struct { name: []const u8, type: []const u8, color: ?[]const u8 = null };
+const State = struct { id: []const u8 = "", name: []const u8, type: []const u8, color: ?[]const u8 = null };
 
 const HistoryNode = struct {
     createdAt: []const u8,
@@ -163,6 +196,29 @@ const CommentNode = struct {
     botActor: ?Named = null,
     externalUser: ?Named = null,
     reactions: []const struct { id: []const u8, emoji: []const u8, user: ?struct { id: []const u8 } = null } = &.{},
+};
+
+const UserNode = struct { id: []const u8, name: []const u8 = "", displayName: []const u8 };
+const Users = struct { pageInfo: PageInfo, nodes: []const UserNode };
+
+const ChoicesData = struct {
+    viewer: struct { id: []const u8 },
+    users: Users = .{ .pageInfo = .{ .hasNextPage = false }, .nodes = &.{} },
+    team: ?struct {
+        states: struct { nodes: []const struct {
+            id: []const u8,
+            name: []const u8,
+            type: []const u8,
+            color: ?[]const u8 = null,
+            position: f64 = 0,
+        } },
+        members: struct { nodes: []const struct {
+            id: []const u8,
+            name: []const u8 = "",
+            displayName: []const u8,
+            active: bool = true,
+        } },
+    } = null,
 };
 
 const ActivityData = struct {
@@ -273,6 +329,9 @@ pub fn decodePage(arena: std.mem.Allocator, source: model.Source, body: []const 
             .created_at = n.createdAt,
             .assignee = if (n.assignee) |a| a.displayName else "",
             .milestone = if (n.projectMilestone) |m| .{ .name = m.name, .order = m.sortOrder } else null,
+            .team_id = n.team.id,
+            .state_id = n.state.id,
+            .assignee_id = if (n.assignee) |a| a.id else "",
         };
     }
     return .{
@@ -280,6 +339,88 @@ pub fn decodePage(arena: std.mem.Allocator, source: model.Source, body: []const 
         .issues = issues,
         .next_cursor = if (conn.pageInfo.hasNextPage) conn.pageInfo.endCursor else null,
     };
+}
+
+/// A team's choices, plus the first page of the workspace's people: in
+/// `others` (not yet sorted or rid of team members; see `finishOthers`).
+pub const ChoicesPage = struct { choices: model.TeamChoices, next_users: ?[]const u8 };
+
+pub fn decodeChoices(arena: std.mem.Allocator, body: []const u8, diag: *Diagnostic) DecodeError!ChoicesPage {
+    const data = try decode(ChoicesData, arena, body, diag);
+    const team = data.team orelse return notFound(diag);
+
+    const states = try arena.alloc(model.TeamChoices.State, team.states.nodes.len);
+    for (team.states.nodes, states) |n, *s| s.* = .{
+        .id = n.id,
+        .name = n.name,
+        .type = .parse(n.type),
+        .color = colors.parseHex(n.color),
+        .position = n.position,
+    };
+    std.mem.sort(model.TeamChoices.State, states, {}, stateBefore);
+
+    var people: std.ArrayList(model.TeamChoices.Person) = .empty;
+    for (team.members.nodes) |m| {
+        if (!m.active) continue;
+        try people.append(arena, .{
+            .id = m.id,
+            .name = if (m.name.len > 0) m.name else m.displayName,
+            .display_name = m.displayName,
+        });
+    }
+    std.mem.sort(model.TeamChoices.Person, people.items, {}, personBefore);
+    return .{
+        .choices = .{
+            .viewer_id = data.viewer.id,
+            .states = states,
+            .people = people.items,
+            .others = try persons(arena, data.users.nodes),
+        },
+        .next_users = nextCursor(data.users.pageInfo),
+    };
+}
+
+/// One more page of the workspace's people.
+pub fn decodeUsers(arena: std.mem.Allocator, body: []const u8, diag: *Diagnostic) DecodeError!struct { people: []model.TeamChoices.Person, next: ?[]const u8 } {
+    const data = try decode(struct { users: Users }, arena, body, diag);
+    return .{ .people = try persons(arena, data.users.nodes), .next = nextCursor(data.users.pageInfo) };
+}
+
+fn persons(arena: std.mem.Allocator, nodes: []const UserNode) ![]model.TeamChoices.Person {
+    const out = try arena.alloc(model.TeamChoices.Person, nodes.len);
+    for (nodes, out) |n, *p| p.* = .{
+        .id = n.id,
+        .name = if (n.name.len > 0) n.name else n.displayName,
+        .display_name = n.displayName,
+    };
+    return out;
+}
+
+fn nextCursor(p: PageInfo) ?[]const u8 {
+    return if (p.hasNextPage) p.endCursor else null;
+}
+
+/// Everyone in `all` who isn't on the team (or you), by name.
+pub fn finishOthers(arena: std.mem.Allocator, c: model.TeamChoices, all: []const model.TeamChoices.Person) ![]model.TeamChoices.Person {
+    var out: std.ArrayList(model.TeamChoices.Person) = .empty;
+    for (all) |p| {
+        if (std.mem.eql(u8, p.id, c.viewer_id)) continue;
+        const on_team = for (c.people) |m| {
+            if (std.mem.eql(u8, m.id, p.id)) break true;
+        } else false;
+        if (!on_team) try out.append(arena, p);
+    }
+    std.mem.sort(model.TeamChoices.Person, out.items, {}, personBefore);
+    return out.items;
+}
+
+fn stateBefore(_: void, a: model.TeamChoices.State, b: model.TeamChoices.State) bool {
+    if (a.type != b.type) return @intFromEnum(a.type) < @intFromEnum(b.type);
+    return a.position < b.position;
+}
+
+fn personBefore(_: void, a: model.TeamChoices.Person, b: model.TeamChoices.Person) bool {
+    return std.ascii.lessThanIgnoreCase(a.name, b.name);
 }
 
 pub fn decodeActivity(arena: std.mem.Allocator, body: []const u8, diag: *Diagnostic) DecodeError!model.Activity {
@@ -619,6 +760,39 @@ pub const Client = struct {
         if (!data.reactionDelete.success) return refused(diag);
     }
 
+    /// A team's states and active members (team by id or key), and
+    /// everyone else in the workspace to search.
+    pub fn teamChoices(self: *Client, arena: std.mem.Allocator, team_id: []const u8, diag: *Diagnostic) Error!model.TeamChoices {
+        const first = try self.post(arena, choices_query, .{ .id = team_id, .after = @as(?[]const u8, null) }, .any_failure, diag);
+        const page = try decodeChoices(arena, first, diag);
+        var choices = page.choices;
+        var all: std.ArrayList(model.TeamChoices.Person) = .empty;
+        try all.appendSlice(arena, choices.others);
+        var cursor = page.next_users;
+        while (cursor) |after| {
+            if (all.items.len >= max_users) break;
+            const body = try self.post(arena, users_query, .{ .after = after }, .any_failure, diag);
+            const more = try decodeUsers(arena, body, diag);
+            try all.appendSlice(arena, more.people);
+            cursor = more.next;
+        }
+        choices.others = try finishOthers(arena, choices, all.items);
+        return choices;
+    }
+
+    /// One change to an issue: who it's assigned to (null: nobody), or
+    /// its workflow state.
+    pub const Change = union(enum) { assignee: ?[]const u8, state: []const u8 };
+
+    pub fn update(self: *Client, arena: std.mem.Allocator, issue_id: []const u8, change: Change, diag: *Diagnostic) Error!void {
+        const body = switch (change) {
+            .assignee => |user| try self.post(arena, assign_mutation, .{ .id = issue_id, .assigneeId = user }, .unsent_only, diag),
+            .state => |state| try self.post(arena, move_mutation, .{ .id = issue_id, .stateId = state }, .unsent_only, diag),
+        };
+        const data = try decode(struct { issueUpdate: struct { success: bool } }, arena, body, diag);
+        if (!data.issueUpdate.success) return refused(diag);
+    }
+
     fn refused(diag: *Diagnostic) error{ApiError} {
         diag.message = "Linear didn't accept it";
         return error.ApiError;
@@ -784,10 +958,10 @@ const view_page_fixture =
     \\   "state":{"name":"Triage","type":"triage"},"team":{"key":"PMS"},"project":null,"cycle":null},
     \\  {"id":"u2","identifier":"PMS-11581","title":"Room number missing","url":"https://linear.app/x/issue/PMS-11581",
     \\   "branchName":"drew/pms-11581-room","priority":0,"description":null,
-    \\   "state":{"name":"In Progress","type":"started","color":"#f2c94c"},"team":{"key":"PMS"},
+    \\   "state":{"id":"s-prog","name":"In Progress","type":"started","color":"#f2c94c"},"team":{"id":"t-pms","key":"PMS"},
     \\   "project":{"name":"RMS"},"cycle":{"number":48,"name":null},"extraField":"ignored",
     \\   "slaBreachesAt":"2026-11-06T13:02:09.878Z","updatedAt":"2026-11-02T10:00:00.000Z",
-    \\   "createdAt":"2026-10-30T08:00:00.000Z","assignee":{"displayName":"drew"},
+    \\   "createdAt":"2026-10-30T08:00:00.000Z","assignee":{"id":"u-drew","displayName":"drew"},
     \\   "projectMilestone":{"name":"QA / Testing","sortOrder":1941}}
     \\ ]}}}}
 ;
@@ -822,6 +996,70 @@ test "decodePage flattens issue nodes" {
     try testing.expectEqual(@as(?model.Milestone, null), a.milestone);
     try testing.expectEqual(@as(?[3]u8, null), a.state_color);
     try testing.expectEqual(@as(?[3]u8, .{ 0xf2, 0xc9, 0x4c }), b.state_color);
+    try testing.expectEqualStrings("t-pms", b.team_id);
+    try testing.expectEqualStrings("s-prog", b.state_id);
+    try testing.expectEqualStrings("u-drew", b.assignee_id);
+    try testing.expectEqualStrings("", a.assignee_id);
+}
+
+test "decodeChoices orders states like Linear and keeps active people by name" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const page = try decodeChoices(arena.allocator(),
+        \\{"data":{"viewer":{"id":"u-me"},
+        \\ "users":{"pageInfo":{"hasNextPage":true,"endCursor":"c9"},"nodes":[
+        \\  {"id":"u-z","name":"zed Last","displayName":"zed"},
+        \\  {"id":"u-me","name":"Andrew Example","displayName":"drew"},
+        \\  {"id":"u-out","name":"Bea Outside","displayName":"bea"},
+        \\  {"id":"u-out2","name":"","displayName":"al"}]},
+        \\ "team":{
+        \\ "states":{"nodes":[
+        \\  {"id":"s3","name":"In Review","type":"started","color":"#0f783c","position":1002},
+        \\  {"id":"s1","name":"Triage","type":"triage","color":"#FC7840","position":0},
+        \\  {"id":"s2","name":"In Progress","type":"started","color":"#f2c94c","position":2},
+        \\  {"id":"s4","name":"Done","type":"completed","position":3}]},
+        \\ "members":{"nodes":[
+        \\  {"id":"u-z","name":"zed Last","displayName":"zed","active":true},
+        \\  {"id":"u-gone","name":"Former Person","displayName":"former","active":false},
+        \\  {"id":"u-me","name":"Andrew Example","displayName":"drew","active":true}]}
+        \\}}}
+    , &diag);
+    const c = page.choices;
+    try testing.expectEqualStrings("c9", page.next_users.?);
+    try testing.expectEqualStrings("u-me", c.viewer_id);
+    try testing.expectEqual(@as(usize, 4), c.states.len);
+    try testing.expectEqualStrings("Triage", c.states[0].name);
+    try testing.expectEqualStrings("In Progress", c.states[1].name);
+    try testing.expectEqualStrings("In Review", c.states[2].name);
+    try testing.expectEqualStrings("Done", c.states[3].name);
+    try testing.expectEqual(@as(?[3]u8, null), c.states[3].color);
+    try testing.expectEqual(@as(usize, 2), c.people.len);
+    try testing.expectEqualStrings("Andrew Example", c.people[0].name);
+    try testing.expectEqualStrings("zed", c.people[1].display_name);
+
+    // Search also covers the rest of the workspace: not you, not your team.
+    const others = try finishOthers(arena.allocator(), c, c.others);
+    try testing.expectEqual(@as(usize, 2), others.len);
+    try testing.expectEqualStrings("al", others[0].name); // no full name: the short one
+    try testing.expectEqualStrings("Bea Outside", others[1].name);
+
+    const more = try decodeUsers(arena.allocator(),
+        \\{"data":{"users":{"pageInfo":{"hasNextPage":false,"endCursor":"c10"},"nodes":[{"id":"u-q","name":"Q","displayName":"q"}]}}}
+    , &diag);
+    try testing.expectEqual(@as(?[]const u8, null), more.next);
+    try testing.expectEqualStrings("u-q", more.people[0].id);
+
+    try testing.expectError(error.NotFound, decodeChoices(arena.allocator(),
+        \\{"data":{"viewer":{"id":"u-me"},"team":null}}
+    , &diag));
+}
+
+test "unassigning sends assigneeId as null, not leaves it out" {
+    // Linear only clears the assignee when the variable is there and null.
+    const json = try std.json.Stringify.valueAlloc(testing.allocator, .{ .id = "i", .assigneeId = @as(?[]const u8, null) }, .{});
+    defer testing.allocator.free(json);
+    try testing.expectEqualStrings("{\"id\":\"i\",\"assigneeId\":null}", json);
 }
 
 test "decodePage reports GraphQL errors and missing views" {

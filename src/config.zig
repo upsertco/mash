@@ -82,7 +82,7 @@ pub const default_actions = [_]Action{
 pub const min_refresh_seconds = 15;
 
 /// Keys the app itself uses. Actions can't take these.
-pub const reserved_keys = "jkhlgG[]123456789eprs/q?";
+pub const reserved_keys = "jkhlgG[]123456789eprs/q?aS";
 
 /// One per number key.
 pub const max_reactions = 9;

@@ -17,6 +17,7 @@ const sort = @import("sort.zig");
 const preview = @import("preview.zig");
 const images = @import("images.zig");
 const emoji = @import("emoji.zig");
+const picker = @import("picker.zig");
 
 pub const Event = union(enum) {
     key_press: vaxis.Key,
@@ -34,6 +35,72 @@ pub const Event = union(enum) {
     activity_due: u32,
     activity_done: *ActivityResult,
     reacted: *ReactJob,
+    choices_done: *ChoicesResult,
+    updated: *UpdateJob,
+};
+
+/// A team's states and people as fetched (or why they couldn't be).
+pub const ChoicesResult = struct {
+    arena: std.heap.ArenaAllocator,
+    /// The team's id, in `arena`.
+    team_id: []const u8,
+    outcome: union(enum) { ready: model.TeamChoices, failed: []const u8 },
+
+    fn destroy(self: *ChoicesResult, gpa: std.mem.Allocator) void {
+        self.arena.deinit();
+        gpa.destroy(self);
+    }
+};
+
+const ChoicesSlot = struct {
+    result: ?*ChoicesResult = null,
+    loading: bool = false,
+};
+
+/// The open assign or status picker. Copies, since the tab's data can be
+/// replaced by a refresh while it's open (all gpa-owned).
+pub const Pick = struct {
+    kind: picker.Kind,
+    uuid: []u8,
+    identifier: []u8,
+    team_id: []u8,
+    /// The assignee or state the issue has now ("" for unassigned).
+    current_id: []u8,
+    /// Index into the options as currently narrowed.
+    choice: usize = 0,
+    /// Put the cursor on its starting option once the choices are in.
+    placed: bool = false,
+
+    fn destroy(self: Pick, gpa: std.mem.Allocator) void {
+        gpa.free(self.uuid);
+        gpa.free(self.identifier);
+        gpa.free(self.team_id);
+        gpa.free(self.current_id);
+    }
+};
+
+/// Assigning an issue or changing its status. Goes to a background task
+/// and comes back as `Event.updated`.
+pub const UpdateJob = struct {
+    uuid: []u8,
+    /// The id to set (a user or state); null unassigns.
+    value: ?[]u8,
+    kind: picker.Kind,
+    /// What to say when it worked, and what we were trying when it didn't.
+    done: []u8,
+    doing: []u8,
+    failed: bool = false,
+    /// Why it failed (gpa-owned when not empty).
+    message: []const u8 = "",
+
+    fn destroy(self: *UpdateJob, gpa: std.mem.Allocator) void {
+        gpa.free(self.uuid);
+        if (self.value) |v| gpa.free(v);
+        gpa.free(self.done);
+        gpa.free(self.doing);
+        if (self.message.len > 0) gpa.free(self.message);
+        gpa.destroy(self);
+    }
 };
 
 /// An issue's activity as fetched (or why it couldn't be).
@@ -206,6 +273,23 @@ pub const Tab = struct {
         };
     }
 
+    /// Like `rebuild`, but when `keep_uuid` is gone (say a refresh after
+    /// moving it out of this tab), stay at row `near` rather than jumping
+    /// to the top, so you can carry on down the list.
+    fn rebuildNear(self: *Tab, gpa: std.mem.Allocator, keep_uuid: ?[]const u8, near: usize) !void {
+        try self.rebuild(gpa, keep_uuid);
+        const uuid = keep_uuid orelse return;
+        if (self.selectedUuid()) |now| if (std.mem.eql(u8, now, uuid)) return;
+        var pos = @min(near, self.rows.items.len);
+        while (pos < self.rows.items.len) : (pos += 1) {
+            if (self.rows.items[pos] == .issue) {
+                self.cursor = pos;
+                return;
+            }
+        }
+        self.cursor = self.lastIssueRow() orelse 0;
+    }
+
     fn firstIssueRow(self: *const Tab) ?usize {
         for (self.rows.items, 0..) |row, pos| if (row == .issue) return pos;
         return null;
@@ -257,7 +341,7 @@ pub const App = struct {
     group: std.Io.Group = .init,
     tabs: std.ArrayList(Tab) = .empty,
     active: usize = 0,
-    mode: enum { normal, filter, help, react } = .normal,
+    mode: enum { normal, filter, help, react, pick } = .normal,
     input: vaxis.widgets.TextInput,
     /// Starts from config's `show_preview`; `p` toggles it.
     show_preview: bool = false,
@@ -303,6 +387,14 @@ pub const App = struct {
     react_follow: bool = false,
     /// A reaction is on its way to Linear.
     reacting: bool = false,
+
+    /// The assign or status picker (`mode == .pick`). Typing goes to `input`.
+    pick: ?Pick = null,
+    /// Each team's states and people, by team id (keys gpa-owned). Fetched
+    /// the first time a picker opens on one of its issues.
+    choices: std.StringHashMapUnmanaged(ChoicesSlot) = .empty,
+    /// An assignment or status change is on its way to Linear.
+    updating: bool = false,
 
     /// Images by URL (keys are gpa-owned).
     images: preview.ImageCache = .empty,
@@ -380,6 +472,13 @@ pub const App = struct {
             self.gpa.free(e.key_ptr.*);
         }
         self.activity.deinit(self.gpa);
+        if (self.pick) |p| p.destroy(self.gpa);
+        var ch = self.choices.iterator();
+        while (ch.next()) |e| {
+            if (e.value_ptr.result) |r| r.destroy(self.gpa);
+            self.gpa.free(e.key_ptr.*);
+        }
+        self.choices.deinit(self.gpa);
 
         var it = self.images.iterator();
         while (it.next()) |e| {
@@ -402,6 +501,8 @@ pub const App = struct {
             .image_done => |r| r.destroy(self.gpa),
             .activity_done => |r| r.destroy(self.gpa),
             .reacted => |r| r.destroy(self.gpa),
+            .choices_done => |r| r.destroy(self.gpa),
+            .updated => |r| r.destroy(self.gpa),
             else => {},
         }
     }
@@ -636,6 +737,219 @@ pub const App = struct {
         self.loadActivity(job.uuid, job.updated_at);
     }
 
+    // ------------------------------------------------------------ assign and status
+
+    /// `a` or `S`: open the picker on the selected issue.
+    fn startPick(self: *App, kind: picker.Kind) !void {
+        const tab = self.activeTab() orelse return;
+        const issue = tab.selected() orelse return self.setStatus(.err, "no issue selected", .{});
+        if (issue.team_id.len == 0) return self.setStatus(.err, "refresh first (r): this list is from before ltui knew teams", .{});
+        if (self.pick) |p| p.destroy(self.gpa);
+        self.pick = null;
+
+        const uuid = try self.gpa.dupe(u8, issue.uuid);
+        errdefer self.gpa.free(uuid);
+        const identifier = try self.gpa.dupe(u8, issue.identifier);
+        errdefer self.gpa.free(identifier);
+        const team_id = try self.gpa.dupe(u8, issue.team_id);
+        errdefer self.gpa.free(team_id);
+        const current_id = try self.gpa.dupe(u8, if (kind == .assignee) issue.assignee_id else issue.state_id);
+        self.pick = .{ .kind = kind, .uuid = uuid, .identifier = identifier, .team_id = team_id, .current_id = current_id };
+
+        self.input.clearRetainingCapacity();
+        self.mode = .pick;
+        self.loadChoices(issue.team_id);
+        self.placePick();
+    }
+
+    fn closePick(self: *App) void {
+        if (self.pick) |p| p.destroy(self.gpa);
+        self.pick = null;
+        self.input.clearRetainingCapacity();
+        self.mode = .normal;
+    }
+
+    /// What the open picker shows right now.
+    pub const PickView = union(enum) {
+        loading,
+        failed: []const u8,
+        /// `total` is how many there are before narrowing, so the box can
+        /// keep its size while you type.
+        ready: struct { options: []picker.Option, total: usize },
+    };
+
+    /// The open picker's options, narrowed by what's typed. Allocated in `arena`.
+    pub fn pickView(self: *App, arena: std.mem.Allocator) PickView {
+        const p = self.pick orelse return .loading;
+        const slot = self.choices.get(p.team_id) orelse return .loading;
+        const r = slot.result orelse return .loading;
+        const choices = switch (r.outcome) {
+            .ready => |c| c,
+            .failed => |msg| return .{ .failed = msg },
+        };
+        const query = self.inputText(arena) catch return .loading;
+        const all = picker.options(arena, p.kind, choices, p.current_id, "") catch return .loading;
+        const opts = if (query.len == 0) all else picker.options(arena, p.kind, choices, p.current_id, query) catch return .loading;
+        return .{ .ready = .{ .options = opts, .total = all.len } };
+    }
+
+    fn inputText(self: *App, arena: std.mem.Allocator) ![]const u8 {
+        return std.mem.concat(arena, u8, &.{ self.input.buf.firstHalf(), self.input.buf.secondHalf() });
+    }
+
+    /// Once the choices are in, start the cursor on "Me" or the current state.
+    fn placePick(self: *App) void {
+        // `|*p|`: a pointer into `self.pick`, so the changes stick.
+        const p = if (self.pick) |*pp| pp else return;
+        if (p.placed) return;
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        switch (self.pickView(arena.allocator())) {
+            .ready => |r| {
+                p.choice = picker.start(p.kind, r.options);
+                p.placed = true;
+            },
+            .loading, .failed => {},
+        }
+    }
+
+    fn onPickKey(self: *App, key: vaxis.Key) !void {
+        const Key = vaxis.Key;
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const p = if (self.pick) |*pp| pp else return self.closePick();
+        const opts: []picker.Option = switch (self.pickView(arena.allocator())) {
+            .ready => |r| r.options,
+            .loading, .failed => &.{},
+        };
+
+        if (key.matches(Key.escape, .{})) {
+            self.closePick();
+        } else if (key.matches(Key.enter, .{})) {
+            if (p.choice < opts.len) try self.sendUpdate(opts[p.choice]);
+        } else if (key.matches(Key.down, .{}) or key.matches('n', .{ .ctrl = true }) or key.matches(Key.tab, .{})) {
+            if (p.choice + 1 < opts.len) p.choice += 1;
+        } else if (key.matches(Key.up, .{}) or key.matches('p', .{ .ctrl = true }) or key.matches(Key.tab, .{ .shift = true })) {
+            p.choice -|= 1;
+        } else {
+            // Anything else edits what's typed; the list narrows and the
+            // cursor goes back to the best match.
+            try self.input.update(.{ .key_press = key });
+            p.choice = 0;
+            p.placed = true;
+        }
+    }
+
+    /// Fetch a team's choices, unless we have them or they're on the way.
+    /// A failed fetch is tried again the next time a picker opens.
+    fn loadChoices(self: *App, team_id: []const u8) void {
+        const gop = self.choices.getOrPut(self.gpa, team_id) catch return;
+        if (!gop.found_existing) {
+            gop.key_ptr.* = self.gpa.dupe(u8, team_id) catch {
+                self.choices.removeByPtr(gop.key_ptr);
+                return;
+            };
+            gop.value_ptr.* = .{};
+        }
+        const slot = gop.value_ptr;
+        if (slot.loading) return;
+        if (slot.result) |r| {
+            if (r.outcome == .ready) return;
+            r.destroy(self.gpa);
+            slot.result = null;
+        }
+
+        const res = self.gpa.create(ChoicesResult) catch return;
+        res.* = .{ .arena = .init(self.gpa), .team_id = "", .outcome = .{ .failed = "" } };
+        res.team_id = res.arena.allocator().dupe(u8, team_id) catch return res.destroy(self.gpa);
+        self.group.concurrent(self.io, choicesTask, .{ self, res }) catch return res.destroy(self.gpa);
+        slot.loading = true;
+    }
+
+    fn choicesTask(self: *App, res: *ChoicesResult) void {
+        var diag: linear.Diagnostic = .{};
+        res.outcome = if (self.client.teamChoices(res.arena.allocator(), res.team_id, &diag)) |c|
+            .{ .ready = c }
+        else |err|
+            .{ .failed = failMessage(diag, err) };
+        self.loop.postEvent(.{ .choices_done = res }) catch res.destroy(self.gpa);
+    }
+
+    fn onChoicesDone(self: *App, res: *ChoicesResult) void {
+        const slot = self.choices.getPtr(res.team_id) orelse return res.destroy(self.gpa);
+        slot.loading = false;
+        if (slot.result) |old| old.destroy(self.gpa);
+        slot.result = res;
+        self.placePick();
+    }
+
+    /// Send the picked option to Linear and close the picker.
+    fn sendUpdate(self: *App, opt: picker.Option) !void {
+        const p = self.pick orelse return;
+        defer self.closePick();
+        if (opt.current) return self.setStatus(.info, "{s} is already {s}", .{
+            p.identifier,
+            if (p.kind == .status) opt.label else if (opt.id == null) "unassigned" else if (std.mem.eql(u8, opt.label, "Me")) "yours" else opt.label,
+        });
+        if (self.updating) return self.setStatus(.info, "still sending the last change", .{});
+
+        const done = try switch (p.kind) {
+            .status => std.fmt.allocPrint(self.gpa, "{s} → {s}", .{ p.identifier, opt.label }),
+            .assignee => if (opt.id == null)
+                std.fmt.allocPrint(self.gpa, "Unassigned {s}", .{p.identifier})
+            else if (std.mem.eql(u8, opt.label, "Me"))
+                std.fmt.allocPrint(self.gpa, "Assigned {s} to you", .{p.identifier})
+            else
+                std.fmt.allocPrint(self.gpa, "Assigned {s} to {s}", .{ p.identifier, opt.label }),
+        };
+        errdefer self.gpa.free(done);
+        const doing = try switch (p.kind) {
+            .status => std.fmt.allocPrint(self.gpa, "move {s}", .{p.identifier}),
+            .assignee => std.fmt.allocPrint(self.gpa, "assign {s}", .{p.identifier}),
+        };
+        errdefer self.gpa.free(doing);
+        const uuid = try self.gpa.dupe(u8, p.uuid);
+        errdefer self.gpa.free(uuid);
+        const value: ?[]u8 = if (opt.id) |id| try self.gpa.dupe(u8, id) else null;
+        errdefer if (value) |v| self.gpa.free(v);
+        const job = try self.gpa.create(UpdateJob);
+        job.* = .{ .uuid = uuid, .value = value, .kind = p.kind, .done = done, .doing = doing };
+
+        self.setStatus(.info, "{s}…", .{done});
+        self.group.concurrent(self.io, updateTask, .{ self, job }) catch {
+            job.destroy(self.gpa);
+            return self.setStatus(.err, "couldn't start sending the change", .{});
+        };
+        self.updating = true;
+    }
+
+    fn updateTask(self: *App, job: *UpdateJob) void {
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        var diag: linear.Diagnostic = .{};
+        const change: linear.Client.Change = switch (job.kind) {
+            .assignee => .{ .assignee = job.value },
+            .status => .{ .state = job.value orelse "" },
+        };
+        self.client.update(arena.allocator(), job.uuid, change, &diag) catch |err| {
+            job.failed = true;
+            job.message = self.gpa.dupe(u8, failMessage(diag, err)) catch "";
+        };
+        self.loop.postEvent(.{ .updated = job }) catch job.destroy(self.gpa);
+    }
+
+    fn onUpdated(self: *App, job: *UpdateJob) void {
+        defer job.destroy(self.gpa);
+        self.updating = false;
+        if (job.failed) return self.setStatus(.err, "couldn't {s}: {s}", .{ job.doing, job.message });
+        self.setStatus(.ok, "{s}", .{job.done});
+        // The issue may not belong in this tab any more, and its activity
+        // has a new entry; a refresh shows both. Restarting it (rather than
+        // waiting on one already running) makes sure it starts after the change.
+        if (self.activeTab() != null) self.reload(self.active);
+        self.restartRefreshTimer();
+    }
+
     // ------------------------------------------------------------ images
 
     /// Start downloading any of `urls` not already cached.
@@ -843,6 +1157,8 @@ pub const App = struct {
             .activity_due => |id| self.onActivityDue(id),
             .activity_done => |res| self.onActivityDone(res),
             .reacted => |job| self.onReacted(job),
+            .choices_done => |res| self.onChoicesDone(res),
+            .updated => |job| self.onUpdated(job),
             .winsize => {}, // handled in main, which owns the screen
         }
     }
@@ -876,6 +1192,7 @@ pub const App = struct {
                     return;
                 }
                 const keep = if (tab.selected()) |s| s.uuid else null;
+                const near = tab.cursor;
                 const old = tab.data;
                 tab.data = res;
                 tab.state = if (res.outcome == .failed) .failed else .loaded;
@@ -884,7 +1201,7 @@ pub const App = struct {
                     tab.name = try self.gpa.dupe(u8, n);
                 };
                 // `keep` points into the old data, so free it only afterwards.
-                try tab.rebuild(self.gpa, keep);
+                try tab.rebuildNear(self.gpa, keep, near);
                 if (old) |o| o.destroy(self.gpa);
             },
         }
@@ -946,6 +1263,7 @@ pub const App = struct {
             .help => self.mode = .normal, // any key closes help
             .filter => try self.onFilterKey(key),
             .react => try self.onReactKey(key),
+            .pick => try self.onPickKey(key),
             .normal => {
                 // An error stays visible until the next key press.
                 if (self.status.kind == .err) self.status.kind = .none;
@@ -1044,6 +1362,10 @@ pub const App = struct {
             self.fullscreen = true;
         } else if (key.matches('e', .{})) {
             self.startReact();
+        } else if (key.matches('a', .{})) {
+            try self.startPick(.assignee);
+        } else if (key.matches('S', .{})) {
+            try self.startPick(.status);
         } else if (key.matches('r', .{})) {
             self.refreshActive();
         } else if (key.matches('/', .{})) {

@@ -51,6 +51,41 @@ pub const Issue = struct {
     assignee: []const u8 = "",
     /// The project milestone, if the issue has one.
     milestone: ?Milestone = null,
+    /// Linear's ids for the team, state and assignee, to change them with
+    /// ("" for no assignee).
+    team_id: []const u8 = "",
+    state_id: []const u8 = "",
+    assignee_id: []const u8 = "",
+};
+
+/// A team's workflow states and people: what the status and assign pickers
+/// offer.
+pub const TeamChoices = struct {
+    /// You, so "Me" can go first.
+    viewer_id: []const u8,
+    /// In Linear's order: by type (triage first), then position.
+    states: []const State,
+    /// Active members, by name.
+    people: []const Person,
+    /// Everyone else active in the workspace, by name. Only offered once
+    /// you search, so the list itself stays your team.
+    others: []const Person = &.{},
+
+    pub const State = struct {
+        id: []const u8,
+        name: []const u8,
+        type: StateType,
+        color: ?[3]u8 = null,
+        position: f64 = 0,
+    };
+
+    pub const Person = struct {
+        id: []const u8,
+        /// Full name ("Ada Lovelace").
+        name: []const u8,
+        /// The short name the list shows ("ada").
+        display_name: []const u8,
+    };
 };
 
 /// What has happened on an issue: status changes and comments, oldest

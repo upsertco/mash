@@ -70,6 +70,7 @@ pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) []
         }
         drawFooter(app, footer, frame);
         if (app.mode == .help) drawHelp(app, win);
+        if (app.mode == .pick) drawPicker(app, win, frame);
         return wanted;
     }
     const preview_w: u16 = if (app.show_preview and win.width >= 90) @max(36, win.width * 2 / 5) else 0;
@@ -92,7 +93,76 @@ pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) []
 
     drawFooter(app, footer, frame);
     if (app.mode == .help) drawHelp(app, win);
+    if (app.mode == .pick) drawPicker(app, win, frame);
     return wanted;
+}
+
+/// The assign or status picker: a box in the middle, what you've typed on
+/// top and the options under it. The cursor row is highlighted; what the
+/// issue has now is marked "now".
+fn drawPicker(app: *App, win: Window, frame: Frame) void {
+    const p = app.pick orelse return;
+    const view = app.pickView(frame.arena);
+    const rows: usize = switch (view) {
+        .ready => |r| @max(r.total, 1),
+        .loading, .failed => 1,
+    };
+    const width: u16 = @min(win.width -| 4, 56);
+    const height: u16 = @intCast(@min(win.height -| 2, rows + 3));
+    const outer = win.child(.{
+        .x_off = @intCast((win.width - width) / 2),
+        .y_off = @intCast((win.height - height) / 2),
+        .width = width,
+        .height = height,
+    });
+    const box = outer.child(.{ .border = .{ .where = .all, .style = .{ .fg = accent } } });
+    box.fill(.{ .style = .{} });
+    const title = switch (p.kind) {
+        .assignee => frame.fmt(" Assign {s} ", .{p.identifier}),
+        .status => frame.fmt(" Status of {s} ", .{p.identifier}),
+    };
+    _ = outer.printSegment(.{ .text = title, .style = .{ .fg = accent, .bold = true } }, .{ .col_offset = 2, .wrap = .none });
+
+    _ = box.printSegment(.{ .text = "›", .style = .{ .fg = accent, .bold = true } }, .{ .col_offset = 1, .wrap = .none });
+    app.input.draw(box.child(.{ .x_off = 3, .width = box.width -| 4, .height = 1 }));
+
+    const list = box.child(.{ .y_off = 1, .height = box.height -| 1 });
+    const opts = switch (view) {
+        .loading => {
+            _ = list.printSegment(.{ .text = "  Loading…", .style = dim }, .{ .wrap = .none });
+            return;
+        },
+        .failed => |msg| {
+            _ = list.printSegment(.{ .text = frame.fmt("  Couldn't load: {s}", .{msg}), .style = err_style }, .{ .wrap = .none });
+            return;
+        },
+        .ready => |r| r.options,
+    };
+    if (opts.len == 0) {
+        _ = list.printSegment(.{ .text = "  No match.", .style = dim }, .{ .wrap = .none });
+        return;
+    }
+    // Scroll just enough to keep the cursor in view.
+    const first = (p.choice + 1) -| list.height;
+    for (opts[first..], first..) |o, i| {
+        const row: u16 = @intCast(i - first);
+        if (row >= list.height) break;
+        const line = list.child(.{ .y_off = row, .height = 1 });
+        const on = i == p.choice;
+        const bg: vaxis.Color = if (on) sel_bg else .default;
+        if (on) {
+            line.fill(.{ .style = .{ .bg = bg } });
+            _ = line.printSegment(.{ .text = "▌", .style = .{ .fg = accent, .bg = bg } }, .{ .col_offset = 0, .wrap = .none });
+        }
+        var label_style: Style = if (p.kind == .status) preview.stateStyle(o.state_type, o.color) else .{};
+        label_style.bg = bg;
+        label_style.bold = on;
+        var res = line.printSegment(.{ .text = o.label, .style = label_style }, .{ .col_offset = 3, .wrap = .none });
+        if (o.detail.len > 0)
+            res = line.printSegment(.{ .text = frame.fmt("  {s}", .{o.detail}), .style = .{ .fg = dim.fg, .bg = bg } }, .{ .col_offset = res.col, .wrap = .none });
+        if (o.current and res.col + 6 < line.width)
+            _ = line.printSegment(.{ .text = "now", .style = .{ .fg = accent, .bg = bg } }, .{ .col_offset = line.width - 4, .wrap = .none });
+    }
 }
 
 fn drawPreview(app: *App, issue: model.Issue, pane: Window, frame: Frame) []const []const u8 {
@@ -365,6 +435,14 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
             c.* = l.col;
         }
     }.put;
+    if (app.mode == .pick) {
+        const verb = if (app.pick) |p| (if (p.kind == .assignee) "assign" else "set status") else "pick";
+        hint(win, &col, frame, "type", "narrow", key_style);
+        hint(win, &col, frame, "↑/↓", "move", key_style);
+        hint(win, &col, frame, "enter", verb, key_style);
+        hint(win, &col, frame, "esc", "cancel", key_style);
+        return;
+    }
     if (app.mode == .react) {
         hint(win, &col, frame, "1-9", "react (yours again: take back)", key_style);
         hint(win, &col, frame, "←/→ enter", "pick", key_style);
@@ -389,10 +467,14 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
         hint(win, &col, frame, "esc", "back to list", key_style);
         hint(win, &col, frame, "j/k", "scroll", key_style);
         hint(win, &col, frame, "e", "react", key_style);
+        hint(win, &col, frame, "a", "assign", key_style);
+        hint(win, &col, frame, "S", "status", key_style);
         hint(win, &col, frame, "r", if (loadingActive(app)) "refreshing…" else "refresh", key_style);
         hint(win, &col, frame, "?", "help", key_style);
         return;
     }
+    hint(win, &col, frame, "a", "assign", key_style);
+    hint(win, &col, frame, "S", "status", key_style);
     hint(win, &col, frame, "/", "filter", key_style);
     hint(win, &col, frame, "s", "sort", key_style);
     hint(win, &col, frame, "r", if (loadingActive(app)) "refreshing…" else "refresh", key_style);
@@ -420,6 +502,8 @@ fn drawHelp(app: *App, win: Window) void {
         .{ "p", "toggle preview" },
         .{ "enter", "full-screen preview (j/k scroll, esc back)" },
         .{ "e", "react to a comment (j/k pick it, 1-9 emoji)" },
+        .{ "a", "assign (starts on you; type to narrow)" },
+        .{ "S", "change status (type to narrow)" },
         .{ "r", "refresh this tab" },
         .{ "?", "this help" },
         .{ "q / ctrl-c", "quit" },

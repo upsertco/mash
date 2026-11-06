@@ -13,7 +13,7 @@ pub fn matches(issue: Issue, query: []const u8) bool {
     return false;
 }
 
-fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+pub fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     if (needle.len > haystack.len) return false;
     for (0..haystack.len - needle.len + 1) |i| {
         if (std.ascii.startsWithIgnoreCase(haystack[i..], needle)) return true;
