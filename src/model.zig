@@ -171,7 +171,7 @@ pub const Column = enum {
 };
 
 /// What a tab shows when config doesn't say otherwise.
-pub const default_columns = [_]Column{ .id, .title, .status, .priority };
+pub const default_columns = [_]Column{ .id, .status, .title, .priority };
 
 /// Where a tab's issues come from.
 pub const Source = union(enum) {

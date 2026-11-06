@@ -52,7 +52,7 @@
     // a rule naming a tab wins over it. The title stretches to fill.
     // Available: .id .title .status .priority .sla .age .updated
     //            .project .milestone .team .cycle .assignee
-    // Default: .{ .id, .title, .status, .priority }
+    // Default: .{ .id, .status, .title, .priority }
     // .columns = .{
     //     .{ .tab = "Unblocked Triage", .show = .{ .id, .title, .sla, .age, .status, .priority } },
     // },
