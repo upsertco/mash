@@ -2,7 +2,11 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{});
+    // Optimized, but keeping safety checks: a bug (overflow, out-of-bounds,
+    // null unwrap) still stops with a stack trace instead of misbehaving.
+    // `-Doptimize=debug` for faster compiles and fuller traces. (std's
+    // `standardOptimizeOption` would only use a preferred mode with --release.)
+    const optimize = b.option(std.builtin.Optimize, "optimize", "debug, safe (default), fast, or small") orelse .safe;
 
     const vaxis = b.dependency("vaxis", .{
         .target = target,
