@@ -527,6 +527,8 @@ pub const Client = struct {
     /// Keys and values are owned by `http.allocator`.
     ipv4_cache: std.StringHashMapUnmanaged([]const u8) = .empty,
     ipv4_lock: std.Io.Mutex = .init,
+    /// Where queries go. Only tests point it elsewhere.
+    url: []const u8 = endpoint,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, api_key: []const u8) Client {
         return .{ .http = .{ .allocator = gpa, .io = io }, .api_key = api_key };
@@ -683,16 +685,18 @@ pub const Client = struct {
         }, .{});
 
         var body: std.Io.Writer.Allocating = .init(arena);
-        const status = self.send(endpoint, payload, &body.writer) catch |first| again: {
-            // Usually a connection Linear closed while it sat in the pool;
-            // `send` has dropped it, so a second try gets a fresh one.
+        const status = self.send(self.url, payload, &body.writer) catch |first| again: {
+            // Usually a connection that died while it sat in the pool. `send`
+            // has dropped it; drop the other idle ones too, so the second try
+            // gets a fresh one.
+            self.dropIdle();
             const ok_to_retry = switch (retry) {
                 .any_failure => true,
                 .unsent_only => first == error.WriteFailed,
             };
             if (!ok_to_retry) return networkError(arena, first, diag);
             body.clearRetainingCapacity();
-            break :again self.send(endpoint, payload, &body.writer) catch |err| return networkError(arena, err, diag);
+            break :again self.send(self.url, payload, &body.writer) catch |err| return networkError(arena, err, diag);
         };
         if (status != .ok) {
             // Linear usually explains a 4xx with a GraphQL error message.
@@ -701,6 +705,17 @@ pub const Client = struct {
             return error.HttpStatus;
         }
         return body.written();
+    }
+
+    /// Close every idle connection in the pool. When one has died, the
+    /// others have usually been idle at least as long (the pool hands out
+    /// the newest first), and after a sleep or a network change they're all
+    /// dead. Connections in use by other requests are left alone.
+    fn dropIdle(self: *Client) void {
+        const pool = &self.http.connection_pool;
+        const size = pool.free_size;
+        pool.resize(self.http.io, 0) catch return;
+        pool.resize(self.http.io, size) catch {};
     }
 
     fn networkError(arena: std.mem.Allocator, err: anyerror, diag: *Diagnostic) error{RequestFailed} {
@@ -1074,4 +1089,58 @@ test "decodePage reports GraphQL errors and missing views" {
     try testing.expectError(error.NotFound, decodePage(arena.allocator(), .{ .project = "p" },
         \\{"data":{"project":null}}
     , &diag));
+}
+
+
+/// Answers one request on `server` with an empty GraphQL result.
+fn answerOnce(server: *std.Io.net.Server) void {
+    const io = testing.io;
+    const stream = server.accept(io) catch return;
+    defer stream.close(io);
+    var in_buf: [4096]u8 = undefined;
+    var out_buf: [4096]u8 = undefined;
+    var in = stream.reader(io, &in_buf);
+    var out = stream.writer(io, &out_buf);
+    var http_server = std.http.Server.init(&in.interface, &out.interface);
+    var req = http_server.receiveHead() catch return;
+    req.respond("{\"data\":{}}", .{ .keep_alive = false }) catch return;
+}
+
+test "a retry after a dead connection doesn't pick up another dead one" {
+    const io = testing.io;
+    var address = std.Io.net.IpAddress{ .ip4 = .loopback(0) };
+    var server = try address.listen(io, .{});
+    defer server.deinit(io);
+    const port = server.socket.address.getPort();
+
+    var client = Client.init(testing.allocator, io, "");
+    defer client.deinit();
+    client.url = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}/graphql", .{port});
+    defer testing.allocator.free(client.url);
+
+    // Two idle connections in the pool that the server has since closed,
+    // like after the laptop sleeps.
+    const local = try std.Io.net.HostName.init("127.0.0.1");
+    var conns: [2]*std.http.Client.Connection = undefined;
+    for (&conns) |*c| {
+        c.* = try client.http.connectTcp(local, port, .plain);
+        const peer = try server.accept(io);
+        peer.close(io);
+    }
+    for (conns) |c| client.http.connection_pool.release(c, io);
+
+    const thread = try std.Thread.spawn(.{}, answerOnce, .{&server});
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const result = client.post(arena.allocator(), "{ viewer { id } }", struct {}{}, .any_failure, &diag);
+    if (result) |_| {} else |_| {
+        std.debug.print("post failed: {s}\n", .{diag.message});
+        // The server is still waiting for a connection; give it one so the
+        // test fails instead of hanging.
+        const a = std.Io.net.IpAddress{ .ip4 = .loopback(port) };
+        if (a.connect(io, .{ .mode = .stream })) |s| s.close(io) else |_| {}
+    }
+    thread.join();
+    try testing.expectEqualStrings("{\"data\":{}}", try result);
 }
