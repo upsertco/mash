@@ -492,6 +492,13 @@ pub const Client = struct {
             },
         });
         defer req.deinit();
+        // If anything below fails, don't hand the connection back to the pool.
+        // std only drops a connection that failed partway through a response,
+        // so one that broke while sending (Linear closed it while it sat
+        // idle) would be reused by the next request, and fail it too.
+        errdefer if (req.connection) |c| {
+            c.closing = true;
+        };
 
         if (payload) |p| {
             req.transfer_encoding = .{ .content_length = p.len };
@@ -509,25 +516,38 @@ pub const Client = struct {
         const reader = response.readerDecompressing(&transfer_buf, &decompress, &.{});
         _ = reader.streamRemaining(out) catch |err| switch (err) {
             error.ReadFailed => return response.bodyErr().?,
-            else => |e| return e,
+            // `out` is memory; keep WriteFailed meaning "couldn't send".
+            error.WriteFailed => return error.OutOfMemory,
         };
         return response.head.status;
     }
 
     pub const Error = DecodeError || error{ RequestFailed, HttpStatus };
 
+    /// When a request that failed may go again. Reads are always safe to
+    /// repeat; a change (a reaction) only when it never left, or it could
+    /// happen twice.
+    const Retry = enum { any_failure, unsent_only };
+
     /// POST a query and return the raw response body (allocated in `arena`).
     /// `variables` is any struct; its fields become the GraphQL variables.
-    fn post(self: *Client, arena: std.mem.Allocator, query: []const u8, variables: anytype, diag: *Diagnostic) Error![]const u8 {
+    fn post(self: *Client, arena: std.mem.Allocator, query: []const u8, variables: anytype, retry: Retry, diag: *Diagnostic) Error![]const u8 {
         const payload = try std.json.Stringify.valueAlloc(arena, .{
             .query = query,
             .variables = variables,
         }, .{});
 
         var body: std.Io.Writer.Allocating = .init(arena);
-        const status = self.send(endpoint, payload, &body.writer) catch |err| {
-            diag.message = try std.fmt.allocPrint(arena, "network error: {s}", .{@errorName(err)});
-            return error.RequestFailed;
+        const status = self.send(endpoint, payload, &body.writer) catch |first| again: {
+            // Usually a connection Linear closed while it sat in the pool;
+            // `send` has dropped it, so a second try gets a fresh one.
+            const ok_to_retry = switch (retry) {
+                .any_failure => true,
+                .unsent_only => first == error.WriteFailed,
+            };
+            if (!ok_to_retry) return networkError(arena, first, diag);
+            body.clearRetainingCapacity();
+            break :again self.send(endpoint, payload, &body.writer) catch |err| return networkError(arena, err, diag);
         };
         if (status != .ok) {
             // Linear usually explains a 4xx with a GraphQL error message.
@@ -536,6 +556,11 @@ pub const Client = struct {
             return error.HttpStatus;
         }
         return body.written();
+    }
+
+    fn networkError(arena: std.mem.Allocator, err: anyerror, diag: *Diagnostic) error{RequestFailed} {
+        diag.message = std.fmt.allocPrint(arena, "network error: {s}", .{@errorName(err)}) catch "network error";
+        return error.RequestFailed;
     }
 
     /// GET `url` (an image in a description) into `arena`.
@@ -550,7 +575,7 @@ pub const Client = struct {
     pub fn favorites(self: *Client, arena: std.mem.Allocator, diag: *Diagnostic) Error![]tabs.Favorite {
         // `struct {}{}`, not `.{}`: an empty `.{}` is a tuple, which JSON
         // writes as `[]`, and Linear wants an object.
-        const body = try self.post(arena, favorites_query, struct {}{}, diag);
+        const body = try self.post(arena, favorites_query, struct {}{}, .any_failure, diag);
         return decodeFavorites(arena, body, diag);
     }
 
@@ -572,20 +597,20 @@ pub const Client = struct {
 
     /// Status changes and comments on one issue (by uuid or identifier).
     pub fn activity(self: *Client, arena: std.mem.Allocator, issue_id: []const u8, diag: *Diagnostic) Error!model.Activity {
-        const body = try self.post(arena, activity_query, .{ .id = issue_id }, diag);
+        const body = try self.post(arena, activity_query, .{ .id = issue_id }, .any_failure, diag);
         return decodeActivity(arena, body, diag);
     }
 
     /// Add your `emoji` (Linear's name for it, "+1") to a comment.
     pub fn react(self: *Client, arena: std.mem.Allocator, comment_id: []const u8, emoji_name: []const u8, diag: *Diagnostic) Error!void {
-        const body = try self.post(arena, react_mutation, .{ .commentId = comment_id, .emoji = emoji_name }, diag);
+        const body = try self.post(arena, react_mutation, .{ .commentId = comment_id, .emoji = emoji_name }, .unsent_only, diag);
         const data = try decode(struct { reactionCreate: struct { success: bool } }, arena, body, diag);
         if (!data.reactionCreate.success) return refused(diag);
     }
 
     /// Take back one of your reactions.
     pub fn unreact(self: *Client, arena: std.mem.Allocator, reaction_id: []const u8, diag: *Diagnostic) Error!void {
-        const body = try self.post(arena, unreact_mutation, .{ .id = reaction_id }, diag);
+        const body = try self.post(arena, unreact_mutation, .{ .id = reaction_id }, .unsent_only, diag);
         const data = try decode(struct { reactionDelete: struct { success: bool } }, arena, body, diag);
         if (!data.reactionDelete.success) return refused(diag);
     }
@@ -606,7 +631,7 @@ pub const Client = struct {
         var name: ?[]const u8 = null;
         var cursor: ?[]const u8 = null;
         while (true) {
-            const body = try self.post(arena, query, .{ .id = id, .after = cursor }, diag);
+            const body = try self.post(arena, query, .{ .id = id, .after = cursor }, .any_failure, diag);
             const page = try decodePage(arena, source, body, diag);
             name = name orelse page.name;
             try all.appendSlice(arena, page.issues);
