@@ -224,6 +224,7 @@ fn runEditor(io: std.Io, tty: *vaxis.Tty, vx: *vaxis.Vaxis, loop: *app_mod.Loop,
 test {
     _ = @import("model.zig");
     _ = @import("action.zig");
+    _ = @import("keys.zig");
     _ = @import("filter.zig");
     _ = @import("config.zig");
     _ = @import("tabs.zig");
