@@ -123,7 +123,7 @@ fn listTabs(arena: std.mem.Allocator, client: *linear.Client, cfg: config.Config
         try out.flush();
     }
     try out.writeAll("Actions:");
-    for (cfg.actions) |a| try out.print(" {s}={s}", .{ a.key, a.name });
+    for (cfg.actions) |a| try out.print(" {s}", .{a.slug});
     try out.writeAll("\n");
     return 0;
 }
@@ -240,6 +240,7 @@ test {
     _ = @import("colors.zig");
     _ = @import("picker.zig");
     _ = @import("draft.zig");
+    _ = @import("fuzzy.zig");
     _ = @import("resolve.zig");
 }
 

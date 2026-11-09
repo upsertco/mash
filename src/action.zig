@@ -42,9 +42,9 @@ pub const Step = union(enum) {
 };
 
 pub const Action = struct {
-    name: []const u8,
-    /// A single character, e.g. "w".
-    key: []const u8,
+    /// What the action is called, in the menu and in keybindings:
+    /// lowercase words joined by dashes ("copy-branch").
+    slug: []const u8,
     steps: []const Step = &.{},
     /// Legacy form: the same as a single `.{ .run = command }` step.
     command: []const u8 = "",
@@ -244,7 +244,7 @@ test "putIssueEnv exports every field" {
 
 test "a legacy command is one run step" {
     var buf: [1]Step = undefined;
-    const a: Action = .{ .name = "t", .key = "t", .command = "echo {{id}}" };
+    const a: Action = .{ .slug = "t", .command = "echo {{id}}" };
     const steps = a.allSteps(&buf);
     try testing.expectEqual(@as(usize, 1), steps.len);
     try testing.expectEqualStrings("echo {{id}}", steps[0].run);
@@ -254,9 +254,9 @@ test "a legacy command is one run step" {
 
 test "confirm follows Linear steps unless set" {
     const steps = [_]Step{.{ .status = "Blocked" }};
-    const a: Action = .{ .name = "t", .key = "t", .steps = &steps };
+    const a: Action = .{ .slug = "t", .steps = &steps };
     try testing.expect(a.confirms());
-    const b: Action = .{ .name = "t", .key = "t", .steps = &steps, .confirm = false };
+    const b: Action = .{ .slug = "t", .steps = &steps, .confirm = false };
     try testing.expect(!b.confirms());
 }
 

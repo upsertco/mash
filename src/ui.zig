@@ -156,28 +156,34 @@ fn drawParagraph(win: Window, frame: Frame, title: []const u8, text: []const u8)
         _ = outer.printSegment(.{ .text = frame.fmt(" {d} more lines ", .{rows - text_h}), .style = dim }, .{ .row_offset = outer.height -| 1, .col_offset = 2, .wrap = .none });
 }
 
-/// The actions menu: built-ins, a divider, then the config's actions, each
-/// with its key. The cursor row is highlighted.
+/// The actions menu: a search box, then the actions. With nothing typed:
+/// built-ins, a divider, then config's in order; with a search: the fuzzy
+/// matches, best first. The cursor row is highlighted. The box keeps the
+/// size of the full list so it doesn't jump around as you type.
 fn drawMenu(app: *App, win: Window, frame: Frame) void {
     const ticket = if (app.activeTab()) |t| (if (t.selected()) |i| i.identifier else "") else "";
-    const entries = app_mod.menuEntries(frame.arena, app.cfg) catch return;
+    const all = app_mod.menuEntries(frame.arena, app.cfg) catch return;
+    const shown = app.menuView(frame.arena) catch return;
+    const typed: []const u8 = app.inputText(frame.arena) catch "";
+    const searching = std.mem.trim(u8, typed, " ").len > 0;
+
     var builtins: usize = 0;
-    for (entries) |e| {
+    for (shown) |e| {
         if (e.builtin) builtins += 1;
     }
-    const divider = builtins > 0 and builtins < entries.len;
-    const total: usize = entries.len + @intFromBool(divider);
+    const divider = !searching and builtins > 0 and builtins < shown.len;
 
     var name_w: usize = 0;
     var desc_w: usize = 0;
-    for (entries) |e| {
-        name_w = @max(name_w, std.unicode.utf8CountCodepoints(e.name) catch e.name.len);
+    for (all) |e| {
+        name_w = @max(name_w, std.unicode.utf8CountCodepoints(e.slug) catch e.slug.len);
         desc_w = @max(desc_w, std.unicode.utf8CountCodepoints(e.description) catch e.description.len);
     }
-    const want: usize = 5 + name_w + 2 + @max(desc_w, 1) + 2;
+    const want: usize = 3 + name_w + 2 + @max(desc_w, 1) + 2;
     const width: u16 = @intCast(@min(win.width -| 4, std.math.clamp(want, 36, 72)));
-    const rows: u16 = @intCast(@min(win.height -| 4, total));
-    const height: u16 = rows + 2;
+    const full: usize = all.len + 1; // and the divider
+    const rows: u16 = @intCast(@min(win.height -| 5, full));
+    const height: u16 = rows + 3; // borders and the search line
     const outer = win.child(.{
         .x_off = @intCast((win.width - width) / 2),
         .y_off = @intCast((win.height -| height) / 2),
@@ -190,31 +196,39 @@ fn drawMenu(app: *App, win: Window, frame: Frame) void {
     const title = if (ticket.len > 0) frame.fmt(" Actions · {s} ", .{ticket}) else " Actions ";
     _ = outer.printSegment(.{ .text = title, .style = .{ .fg = accent, .bold = true } }, .{ .col_offset = 2, .wrap = .none });
 
+    _ = box.printSegment(.{ .text = "›", .style = .{ .fg = accent, .bold = true } }, .{ .col_offset = 1, .wrap = .none });
+    app.input.draw(box.child(.{ .x_off = 3, .width = box.width -| 4, .height = 1 }));
+
+    const list = box.child(.{ .y_off = 1, .height = box.height -| 1 });
+    if (shown.len == 0) {
+        _ = list.printSegment(.{ .text = "  No match.", .style = dim }, .{ .wrap = .none });
+        return;
+    }
+    const total: usize = shown.len + @intFromBool(divider);
     // Scroll just enough to keep the cursor in view.
     const cursor_row = app.menu_choice + @intFromBool(divider and app.menu_choice >= builtins);
-    const first = (cursor_row + 1) -| box.height;
+    const first = (cursor_row + 1) -| list.height;
     var r: usize = first;
-    while (r < total and r - first < box.height) : (r += 1) {
-        const line = box.child(.{ .y_off = @intCast(r - first), .height = 1 });
+    while (r < total and r - first < list.height) : (r += 1) {
+        const line = list.child(.{ .y_off = @intCast(r - first), .height = 1 });
         if (divider and r == builtins) {
-            _ = line.printSegment(.{ .text = "───────", .style = dim }, .{ .col_offset = 2, .wrap = .none });
+            _ = line.printSegment(.{ .text = "───────", .style = dim }, .{ .col_offset = 3, .wrap = .none });
             continue;
         }
         const i = if (divider and r > builtins) r - 1 else r;
-        const e = entries[i];
+        const e = shown[i];
         const on = i == app.menu_choice;
         const bg: vaxis.Color = if (on) sel_bg else .default;
         if (on) {
             line.fill(.{ .style = .{ .bg = bg } });
             _ = line.printSegment(.{ .text = "▌", .style = .{ .fg = accent, .bg = bg } }, .{ .col_offset = 0, .wrap = .none });
         }
-        _ = line.printSegment(.{ .text = frame.fmt("{c}", .{e.key}), .style = .{ .fg = accent, .bg = bg, .bold = true } }, .{ .col_offset = 2, .wrap = .none });
         if (e.builtin) {
-            _ = line.printSegment(.{ .text = frame.fmt("{s}…", .{e.name}), .style = .{ .bg = bg, .bold = on } }, .{ .col_offset = 5, .wrap = .none });
+            _ = line.printSegment(.{ .text = frame.fmt("{s}…", .{e.slug}), .style = .{ .bg = bg, .bold = on } }, .{ .col_offset = 3, .wrap = .none });
             continue;
         }
-        _ = line.printSegment(.{ .text = e.name, .style = .{ .bg = bg, .bold = on } }, .{ .col_offset = 5, .wrap = .none });
-        const desc_col: u16 = @intCast(5 + name_w + 2);
+        _ = line.printSegment(.{ .text = e.slug, .style = .{ .bg = bg, .bold = on } }, .{ .col_offset = 3, .wrap = .none });
+        const desc_col: u16 = @intCast(3 + name_w + 2);
         _ = line.printSegment(.{ .text = e.description, .style = .{ .fg = dim.fg, .bg = bg } }, .{ .col_offset = desc_col, .wrap = .none });
     }
 }
@@ -584,6 +598,7 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
         return;
     }
     if (app.mode == .menu) {
+        hint(win, &col, frame, "type", "search", key_style);
         hint(win, &col, frame, "↑/↓", "move", key_style);
         hint(win, &col, frame, "enter", "run", key_style);
         hint(win, &col, frame, "esc", "close", key_style);
@@ -647,7 +662,7 @@ fn drawHelp(app: *App, win: Window, frame: Frame) void {
         .{ "s", "next sort: Linear, SLA, milestone, priority, updated" },
         .{ "p", "toggle preview" },
         .{ "enter", "full-screen preview (j/k scroll, esc back)" },
-        .{ "space", "actions menu (an action's key, or enter)" },
+        .{ "space", "actions menu (type to search, enter runs)" },
         .{ "esc / q", "cancel an action's summary (enter applies)" },
         .{ "r", "refresh this tab" },
         .{ "?", "this help" },
@@ -702,7 +717,7 @@ fn helpRow(box: Window, row: u16, key: []const u8, desc: []const u8) void {
 const test_config =
     \\.{
     \\    .actions = .{
-    \\        .{ .name = "misrouted", .key = "m", .steps = .{ .{ .ask = .team }, .{ .add_labels = .{"Misrouted"} } } },
+    \\        .{ .slug = "misrouted", .steps = .{ .{ .ask = .team }, .{ .add_labels = .{"Misrouted"} } } },
     \\    },
     \\}
 ;
@@ -724,7 +739,7 @@ fn anyRowHas(arena: std.mem.Allocator, screen: *const vaxis.Screen, needle: []co
     return false;
 }
 
-test "menu shows each entry's key, name and description" {
+test "menu shows a search box, then each action's slug and description" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var app = try testApp(&arena);
@@ -732,15 +747,28 @@ test "menu shows each entry's key, name and description" {
     app.mode = .menu;
     var screen = try vaxis.Screen.init(std.testing.allocator, .{ .rows = 24, .cols = 60, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(std.testing.allocator);
-
-    drawMenu(&app, testWindow(&screen), .{ .arena = arena.allocator(), .now = 0 });
     const a = arena.allocator();
-    try std.testing.expect(try anyRowHas(a, &screen, "a  assign…"));
-    try std.testing.expect(try anyRowHas(a, &screen, "m  misrouted"));
+
+    drawMenu(&app, testWindow(&screen), .{ .arena = a, .now = 0 });
+    try std.testing.expect(try anyRowHas(a, &screen, "│ ›"));
+    try std.testing.expect(try anyRowHas(a, &screen, "assign…"));
+    try std.testing.expect(try anyRowHas(a, &screen, "misrouted"));
     try std.testing.expect(try anyRowHas(a, &screen, "team…, + Misrouted"));
-    try std.testing.expect(try anyRowHas(a, &screen, "o  open"));
     try std.testing.expect(try anyRowHas(a, &screen, "open {{url}}"));
-    try std.testing.expect(try anyRowHas(a, &screen, "───"));
+    try std.testing.expect(try anyRowHas(a, &screen, "│   ───────"));
+
+    // Typing narrows the list, best match first, with no divider.
+    try app.input.insertSliceAtCursor("msr");
+    screen.clear();
+    drawMenu(&app, testWindow(&screen), .{ .arena = a, .now = 0 });
+    try std.testing.expect(try anyRowHas(a, &screen, "▌  misrouted"));
+    try std.testing.expect(!try anyRowHas(a, &screen, "assign…"));
+    try std.testing.expect(!try anyRowHas(a, &screen, "│   ───────"));
+
+    try app.input.insertSliceAtCursor("zzz");
+    screen.clear();
+    drawMenu(&app, testWindow(&screen), .{ .arena = a, .now = 0 });
+    try std.testing.expect(try anyRowHas(a, &screen, "No match."));
 }
 
 test "summary box shows the plan" {

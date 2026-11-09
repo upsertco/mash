@@ -14,9 +14,9 @@ pub const File = struct {
     /// Show the "My Issues" tab first.
     show_my_issues: bool = true,
     /// Your own actions. They are added to the built-in ones; giving one a
-    /// built-in's name replaces that built-in.
-    actions: []const Action = &.{},
-    /// Names of built-in actions to turn off ("open", "copy-id", "copy-branch").
+    /// default action's slug replaces that action.
+    actions: []const ActionEntry = &.{},
+    /// Slugs of default actions to turn off ("open", "copy-id", "copy-branch").
     disable_defaults: []const []const u8 = &.{},
     /// Keys that run an action straight from the list, added to the default
     /// ones. A key that is already bound replaces that binding.
@@ -84,20 +84,30 @@ pub const Config = struct {
 /// A global key bound to the name of an action.
 pub const Bound = struct { key: keys.Key, action: []const u8 };
 
-/// The actions ltui implements itself, with their action-menu keys. They
-/// can't be redefined, but they can be bound to keys or unbound.
-pub const builtin_actions = [_]struct { name: []const u8, key: u8 }{
-    .{ .name = "assign", .key = 'a' },
-    .{ .name = "status", .key = 'S' },
-    .{ .name = "comment", .key = 'c' },
-    .{ .name = "reply", .key = 'R' },
-    .{ .name = "react", .key = 'e' },
+/// The slugs of the actions ltui implements itself. They can't be
+/// redefined, but they can be bound to keys or unbound.
+pub const builtin_actions = [_][]const u8{ "assign", "status", "comment", "reply", "react" };
+
+/// Actions you get unless you replace them (same slug) or turn them off.
+pub const default_actions = [_]Action{
+    .{ .slug = "open", .command = "open {{url}}" },
+    .{ .slug = "copy-id", .command = "printf %s {{id}} | pbcopy" },
+    .{ .slug = "copy-branch", .command = "printf %s {{branch}} | pbcopy" },
 };
 
-pub const default_actions = [_]Action{
-    .{ .name = "open", .key = "o", .command = "open {{url}}" },
-    .{ .name = "copy-id", .key = "y", .command = "printf %s {{id}} | pbcopy" },
-    .{ .name = "copy-branch", .key = "b", .command = "printf %s {{branch}} | pbcopy" },
+/// An action as written in config.zon. `.name` and `.key` are from before
+/// slugs; they're only here so config can say what to write instead.
+pub const ActionEntry = struct {
+    slug: []const u8 = "",
+    steps: []const action.Step = &.{},
+    command: []const u8 = "",
+    confirm: ?bool = null,
+    name: ?[]const u8 = null,
+    key: ?[]const u8 = null,
+
+    fn toAction(self: ActionEntry) Action {
+        return .{ .slug = self.slug, .steps = self.steps, .command = self.command, .confirm = self.confirm };
+    }
 };
 
 /// Shorter waits risk Linear's API rate limit.
@@ -138,33 +148,44 @@ fn isDisabled(file: File, name: []const u8) bool {
 }
 
 /// Why `a` is not a valid action, or null. Messages name the action.
-fn checkAction(arena: std.mem.Allocator, a: Action) error{OutOfMemory}!?Result {
-    if (a.key.len != 1 or !std.ascii.isPrint(a.key[0]) or a.key[0] == ' ')
-        return try fail(arena, "action \"{s}\": key must be one printable character, got \"{s}\"", .{ a.name, a.key });
-    for (builtin_actions) |b| {
-        if (std.mem.eql(u8, b.name, a.name))
-            return try fail(arena, "action \"{s}\": \"{s}\" is a built-in action; pick another name", .{ a.name, a.name });
-        if (b.key == a.key[0])
-            return try fail(arena, "action \"{s}\": key \"{s}\" is the menu key of built-in \"{s}\"", .{ a.name, a.key, b.name });
+fn checkAction(arena: std.mem.Allocator, a: ActionEntry) error{OutOfMemory}!?Result {
+    // From before slugs: say what to write now.
+    if (a.name != null or a.key != null) {
+        const was = a.name orelse a.slug;
+        return try fail(arena, "action \"{s}\": actions no longer have .name or .key; write .slug = \"{s}\" and bind a key in .keybindings", .{ was, was });
     }
+    if (!isSlug(a.slug))
+        return try fail(arena, "action slug \"{s}\": use lowercase letters, digits and dashes, like \"copy-branch\"", .{a.slug});
+    for (builtin_actions) |b| if (std.mem.eql(u8, b, a.slug))
+        return try fail(arena, "action \"{s}\": that's a built-in action; pick another slug", .{a.slug});
     if (a.steps.len == 0 and a.command.len == 0)
-        return try fail(arena, "action \"{s}\" needs .steps or .command", .{a.name});
+        return try fail(arena, "action \"{s}\" needs .steps or .command", .{a.slug});
     if (a.steps.len > 0 and a.command.len > 0)
-        return try fail(arena, "action \"{s}\": use .steps or .command, not both", .{a.name});
-    if (try checkTemplate(arena, a.name, a.command)) |r| return r;
+        return try fail(arena, "action \"{s}\": use .steps or .command, not both", .{a.slug});
+    if (try checkTemplate(arena, a.slug, a.command)) |r| return r;
     for (a.steps) |step| switch (step) {
-        .run => |c| if (try checkTemplate(arena, a.name, c)) |r| return r,
+        .run => |c| if (try checkTemplate(arena, a.slug, c)) |r| return r,
         .status, .team, .assign => |v| if (std.mem.trim(u8, v, " \t").len == 0)
-            return try fail(arena, "action \"{s}\": .{s} has an empty name", .{ a.name, @tagName(step) }),
+            return try fail(arena, "action \"{s}\": .{s} has an empty name", .{ a.slug, @tagName(step) }),
         .add_labels, .remove_labels => |ls| {
             if (ls.len == 0)
-                return try fail(arena, "action \"{s}\": .{s} needs at least one label", .{ a.name, @tagName(step) });
+                return try fail(arena, "action \"{s}\": .{s} needs at least one label", .{ a.slug, @tagName(step) });
             for (ls) |l| if (std.mem.trim(u8, l, " \t").len == 0)
-                return try fail(arena, "action \"{s}\": .{s} has an empty name", .{ a.name, @tagName(step) });
+                return try fail(arena, "action \"{s}\": .{s} has an empty name", .{ a.slug, @tagName(step) });
         },
         .unassign, .priority, .ask => {},
     };
     return null;
+}
+
+/// Lowercase letters, digits and dashes, starting with a letter or digit.
+fn isSlug(s: []const u8) bool {
+    if (s.len == 0 or s[0] == '-') return false;
+    for (s) |c| switch (c) {
+        'a'...'z', '0'...'9', '-' => {},
+        else => return false,
+    };
+    return true;
 }
 
 fn checkTemplate(arena: std.mem.Allocator, name: []const u8, template: []const u8) error{OutOfMemory}!?Result {
@@ -178,24 +199,15 @@ fn validate(arena: std.mem.Allocator, file: File) error{OutOfMemory}!Result {
     for (file.actions, 0..) |a, i| {
         if (try checkAction(arena, a)) |r| return r;
         for (file.actions[0..i]) |prev| {
-            if (std.mem.eql(u8, prev.key, a.key))
-                return fail(arena, "actions \"{s}\" and \"{s}\" both use key \"{s}\"", .{ prev.name, a.name, a.key });
-            if (std.mem.eql(u8, prev.name, a.name))
-                return fail(arena, "two actions are named \"{s}\"", .{a.name});
-        }
-        // A built-in is replaced by an action of the same name; any other
-        // action on its key is a clash.
-        for (default_actions) |d| {
-            if (isDisabled(file, d.name) or std.mem.eql(u8, d.name, a.name)) continue;
-            if (std.mem.eql(u8, d.key, a.key))
-                return fail(arena, "actions \"{s}\" and \"{s}\" both use key \"{s}\"; to replace \"{s}\", name it \"{s}\"", .{ a.name, d.name, a.key, d.name, d.name });
+            if (std.mem.eql(u8, prev.slug, a.slug))
+                return fail(arena, "two actions have the slug \"{s}\"", .{a.slug});
         }
     }
-    for (file.disable_defaults) |name| {
+    for (file.disable_defaults) |slug| {
         const known = for (default_actions) |d| {
-            if (std.mem.eql(u8, d.name, name)) break true;
+            if (std.mem.eql(u8, d.slug, slug)) break true;
         } else false;
-        if (!known) return fail(arena, "disable_defaults: no built-in action named \"{s}\"", .{name});
+        if (!known) return fail(arena, "disable_defaults: no default action \"{s}\"", .{slug});
     }
     for (file.tabs) |t| {
         if ((t.view == null) == (t.project == null))
@@ -223,15 +235,15 @@ fn validate(arena: std.mem.Allocator, file: File) error{OutOfMemory}!Result {
     if (file.refresh_seconds != 0 and file.refresh_seconds < min_refresh_seconds)
         return fail(arena, "refresh_seconds: use 0 (off) or at least {d}, got {d}", .{ min_refresh_seconds, file.refresh_seconds });
 
-    // Merge: user actions, then built-ins that aren't disabled or replaced
-    // by a user action of the same name.
+    // Merge: user actions, then defaults that aren't disabled or replaced
+    // by a user action with the same slug.
     var merged: std.ArrayList(Action) = .empty;
-    try merged.appendSlice(arena, file.actions);
+    for (file.actions) |a| try merged.append(arena, a.toAction());
     for (default_actions) |d| {
         const replaced = for (file.actions) |a| {
-            if (std.mem.eql(u8, a.name, d.name)) break true;
+            if (std.mem.eql(u8, a.slug, d.slug)) break true;
         } else false;
-        if (!isDisabled(file, d.name) and !replaced) try merged.append(arena, d);
+        if (!isDisabled(file, d.slug) and !replaced) try merged.append(arena, d);
     }
 
     const bindings = switch (try mergeBindings(arena, file, merged.items)) {
@@ -243,9 +255,9 @@ fn validate(arena: std.mem.Allocator, file: File) error{OutOfMemory}!Result {
 
 const BindingsResult = union(enum) { ok: []const Bound, err: []const u8 };
 
-fn isAction(actions: []const Action, name: []const u8) bool {
-    for (actions) |a| if (std.mem.eql(u8, a.name, name)) return true;
-    for (builtin_actions) |b| if (std.mem.eql(u8, b.name, name)) return true;
+fn isAction(actions: []const Action, slug: []const u8) bool {
+    for (actions) |a| if (std.mem.eql(u8, a.slug, slug)) return true;
+    for (builtin_actions) |b| if (std.mem.eql(u8, b, slug)) return true;
     return false;
 }
 
@@ -274,7 +286,7 @@ fn mergeBindings(arena: std.mem.Allocator, file: File, actions: []const Action) 
         if (keys.isFixed(k))
             return .{ .err = try std.fmt.allocPrint(arena, "keybinding \"{s}\": {s} is one of ltui's own keys", .{ kb.key, kb.key }) };
         if (!isAction(actions, kb.action))
-            return .{ .err = try std.fmt.allocPrint(arena, "keybinding \"{s}\": no action named \"{s}\"", .{ kb.key, kb.action }) };
+            return .{ .err = try std.fmt.allocPrint(arena, "keybinding \"{s}\": no action \"{s}\"", .{ kb.key, kb.action }) };
         for (file.keybindings[0..i]) |prev| {
             if (keys.parse(prev.key)) |pk| if (std.meta.eql(pk, k))
                 return .{ .err = try std.fmt.allocPrint(arena, "two keybindings for \"{s}\"", .{kb.key}) };
@@ -350,8 +362,8 @@ test "steps parse; a legacy command still works" {
     defer arena.deinit();
     const cfg = (try parseTest(&arena,
         \\.{ .actions = .{
-        \\    .{ .name = "misrouted", .key = "m", .steps = .{ .{ .ask = .team }, .{ .add_labels = .{"Misrouted"} } } },
-        \\    .{ .name = "legacy", .key = "w", .command = "true" },
+        \\    .{ .slug = "misrouted", .steps = .{ .{ .ask = .team }, .{ .add_labels = .{"Misrouted"} } } },
+        \\    .{ .slug = "legacy", .command = "true" },
         \\} }
     )).ok;
     try testing.expectEqual(@as(usize, 5), cfg.actions.len);
@@ -361,20 +373,19 @@ test "steps parse; a legacy command still works" {
 test "an action needs steps or a command, not both" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try expectErr(&arena, ".{ .actions = .{ .{ .name = \"x\", .key = \"w\" } } }", "action \"x\" needs .steps or .command");
-    try expectErr(&arena, ".{ .actions = .{ .{ .name = \"x\", .key = \"w\", .command = \"true\", .steps = .{.unassign} } } }", "action \"x\": use .steps or .command, not both");
+    try expectErr(&arena, ".{ .actions = .{ .{ .slug = \"x\" } } }", "action \"x\" needs .steps or .command");
+    try expectErr(&arena, ".{ .actions = .{ .{ .slug = \"x\", .command = \"true\", .steps = .{.unassign} } } }", "action \"x\": use .steps or .command, not both");
 }
 
-test "default actions are replaced by name; key clashes say so" {
+test "default actions are replaced by slug" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const cfg = (try parseTest(&arena, ".{ .actions = .{ .{ .name = \"open\", .key = \"o\", .command = \"open -a Safari {{url}}\" } } }")).ok;
+    const cfg = (try parseTest(&arena, ".{ .actions = .{ .{ .slug = \"open\", .command = \"open -a Safari {{url}}\" } } }")).ok;
     try testing.expectEqual(@as(usize, 3), cfg.actions.len);
     try testing.expectEqualStrings("open -a Safari {{url}}", cfg.actions[0].command);
-    try expectErr(&arena, ".{ .actions = .{ .{ .name = \"browser\", .key = \"o\", .command = \"true\" } } }", "actions \"browser\" and \"open\" both use key \"o\"; to replace \"open\", name it \"open\"");
-    // A disabled default frees its key.
-    const freed = (try parseTest(&arena, ".{ .actions = .{ .{ .name = \"browser\", .key = \"o\", .command = \"true\" } }, .disable_defaults = .{\"open\"} }")).ok;
-    try testing.expectEqual(@as(usize, 3), freed.actions.len);
+    // Any other slug is just another action.
+    const more = (try parseTest(&arena, ".{ .actions = .{ .{ .slug = \"browser\", .command = \"true\" } } }")).ok;
+    try testing.expectEqual(@as(usize, 4), more.actions.len);
 }
 
 test "user actions merge with built-ins; disable works" {
@@ -384,51 +395,55 @@ test "user actions merge with built-ins; disable works" {
         \\.{
         \\    // comments are allowed
         \\    .actions = .{
-        \\        .{ .name = "worktree", .key = "w", .command = "wt switch --create {{branch}}" },
+        \\        .{ .slug = "worktree", .command = "wt switch --create {{branch}}" },
         \\    },
         \\    .disable_defaults = .{"copy-branch"},
         \\}
     )).ok;
     try testing.expectEqual(@as(usize, 3), cfg.actions.len);
-    try testing.expectEqualStrings("worktree", cfg.actions[0].name);
-    try testing.expectEqualStrings("open", cfg.actions[1].name);
-    try testing.expectEqualStrings("copy-id", cfg.actions[2].name);
+    try testing.expectEqualStrings("worktree", cfg.actions[0].slug);
+    try testing.expectEqualStrings("open", cfg.actions[1].slug);
+    try testing.expectEqualStrings("copy-id", cfg.actions[2].slug);
 }
 
-test "built-in names and menu keys are taken" {
+test "slugs: built-in ones are taken, the shape is checked, each is used once" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try expectErr(&arena, ".{ .actions = .{ .{ .name = \"assign\", .key = \"w\", .command = \"true\" } } }", "\"assign\" is a built-in action");
-    try expectErr(&arena, ".{ .actions = .{ .{ .name = \"x\", .key = \"a\", .command = \"true\" } } }", "key \"a\" is the menu key of built-in \"assign\"");
-}
-
-test "menu keys no longer collide with list keys" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const cfg = (try parseTest(&arena, ".{ .actions = .{ .{ .name = \"x\", .key = \"j\", .command = \"true\" } } }")).ok;
-    try testing.expectEqual(@as(usize, 4), cfg.actions.len);
-}
-
-test "duplicate keys, bad placeholders and bad tabs are rejected" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
+    try expectErr(&arena, ".{ .actions = .{ .{ .slug = \"assign\", .command = \"true\" } } }", "action \"assign\": that's a built-in action; pick another slug");
+    try expectErr(&arena, ".{ .actions = .{ .{ .slug = \"Copy Branch\", .command = \"true\" } } }", "action slug \"Copy Branch\": use lowercase letters, digits and dashes");
+    try expectErr(&arena, ".{ .actions = .{ .{ .slug = \"-x\", .command = \"true\" } } }", "action slug \"-x\"");
+    try expectErr(&arena, ".{ .actions = .{ .{ .command = \"true\" } } }", "action slug \"\"");
     try expectErr(&arena,
         \\.{ .actions = .{
-        \\    .{ .name = "a", .key = "w", .command = "true" },
-        \\    .{ .name = "b", .key = "w", .command = "true" },
+        \\    .{ .slug = "x", .command = "true" },
+        \\    .{ .slug = "x", .command = "false" },
         \\} }
-    , "both use key \"w\"");
-    try expectErr(&arena, ".{ .actions = .{ .{ .name = \"a\", .key = \"w\", .command = \"echo {{nope}}\" } } }", "unknown placeholder {{nope}}");
+    , "two actions have the slug \"x\"");
+    const ok = (try parseTest(&arena, ".{ .actions = .{ .{ .slug = \"start-2\", .command = \"true\" } } }")).ok;
+    try testing.expectEqualStrings("start-2", ok.actions[0].slug);
+}
+
+test "actions written with .name and .key say what to write now" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try expectErr(&arena, ".{ .actions = .{ .{ .name = \"triage\", .key = \"t\", .command = \"true\" } } }", "action \"triage\": actions no longer have .name or .key; write .slug = \"triage\" and bind a key in .keybindings");
+    try expectErr(&arena, ".{ .actions = .{ .{ .slug = \"triage\", .key = \"t\", .command = \"true\" } } }", "actions no longer have .name or .key");
+}
+
+test "bad placeholders, tabs and disabled defaults are rejected" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try expectErr(&arena, ".{ .actions = .{ .{ .slug = \"a\", .command = \"echo {{nope}}\" } } }", "unknown placeholder {{nope}}");
     try expectErr(&arena, ".{ .tabs = .{ .{ .label = \"x\" } } }", "exactly one of");
-    try expectErr(&arena, ".{ .disable_defaults = .{\"nope\"} }", "no built-in action named \"nope\"");
+    try expectErr(&arena, ".{ .disable_defaults = .{\"nope\"} }", "no default action \"nope\"");
 }
 
 test "bad steps are caught" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try expectErr(&arena, ".{ .actions = .{ .{ .name = \"x\", .key = \"w\", .steps = .{.{ .run = \"echo {{nope}}\" }} } } }", "unknown placeholder {{nope}}");
-    try expectErr(&arena, ".{ .actions = .{ .{ .name = \"x\", .key = \"w\", .steps = .{.{ .add_labels = .{} }} } } }", "add_labels needs at least one label");
-    try expectErr(&arena, ".{ .actions = .{ .{ .name = \"x\", .key = \"w\", .steps = .{.{ .status = \" \" }} } } }", "empty name");
+    try expectErr(&arena, ".{ .actions = .{ .{ .slug = \"x\", .steps = .{.{ .run = \"echo {{nope}}\" }} } } }", "unknown placeholder {{nope}}");
+    try expectErr(&arena, ".{ .actions = .{ .{ .slug = \"x\", .steps = .{.{ .add_labels = .{} }} } } }", "add_labels needs at least one label");
+    try expectErr(&arena, ".{ .actions = .{ .{ .slug = \"x\", .steps = .{.{ .status = \" \" }} } } }", "empty name");
 }
 
 test "keybindings add to the defaults; same key replaces; unbind removes" {
@@ -437,8 +452,8 @@ test "keybindings add to the defaults; same key replaces; unbind removes" {
     const cfg = (try parseTest(&arena,
         \\.{
         \\    .actions = .{
-        \\        .{ .name = "triage", .key = "t", .steps = .{.unassign} },
-        \\        .{ .name = "blocked", .key = "x", .steps = .{.unassign} },
+        \\        .{ .slug = "triage", .steps = .{.unassign} },
+        \\        .{ .slug = "blocked", .steps = .{.unassign} },
         \\    },
         \\    .keybindings = .{ .{ .key = "t", .action = "triage" }, .{ .key = "e", .action = "blocked" } },
         \\    .unbind = .{"c"},
@@ -459,8 +474,8 @@ test "keybindings add to the defaults; same key replaces; unbind removes" {
 test "bad keybindings are caught" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const defs = ".actions = .{ .{ .name = \"triage\", .key = \"t\", .steps = .{.unassign} } }";
-    try expectErr(&arena, ".{ " ++ defs ++ ", .keybindings = .{.{ .key = \"t\", .action = \"tirage\" }} }", "keybinding \"t\": no action named \"tirage\"");
+    const defs = ".actions = .{ .{ .slug = \"triage\", .steps = .{.unassign} } }";
+    try expectErr(&arena, ".{ " ++ defs ++ ", .keybindings = .{.{ .key = \"t\", .action = \"tirage\" }} }", "keybinding \"t\": no action \"tirage\"");
     try expectErr(&arena, ".{ " ++ defs ++ ", .keybindings = .{.{ .key = \"j\", .action = \"triage\" }} }", "keybinding \"j\": j is one of ltui's own keys");
     try expectErr(&arena, ".{ " ++ defs ++ ", .keybindings = .{.{ .key = \"ctrl+\", .action = \"triage\" }} }", "keybinding \"ctrl+\": not a key");
     try expectErr(&arena, ".{ " ++ defs ++ ", .keybindings = .{ .{ .key = \"t\", .action = \"triage\" }, .{ .key = \"t\", .action = \"triage\" } } }", "two keybindings for \"t\"");

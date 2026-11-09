@@ -14,8 +14,9 @@
 // If you start something long-running with `&`, redirect its output
 // (`cmd >/dev/null 2>&1 &`) or the action will show as running until it ends.
 .{
-    // An action is a list of steps (or a single .command). Steps that change
-    // the issue in Linear:
+    // An action has a slug (lowercase words joined by dashes, like
+    // "copy-branch") and a list of steps (or a single .command). Steps that
+    // change the issue in Linear:
     //     .{ .status = "Done" }          .{ .team = "Platform" }
     //     .{ .add_labels = .{"Bug"} }    .{ .remove_labels = .{"Triage"} }
     //     .{ .assign = "me" }            .unassign
@@ -29,8 +30,7 @@
     .actions = .{
         // Ask for a team, move the ticket there, and label it.
         // .{
-        //     .name = "misrouted",
-        //     .key = "m",
+        //     .slug = "misrouted",
         //     .steps = .{ .{ .ask = .team }, .{ .add_labels = .{"Misrouted"} } },
         // },
 
@@ -38,8 +38,7 @@
         // partly matches (say "Blocked" for "Blocked In Progress") still
         // shows one, so you can check it before anything is sent.
         // .{
-        //     .name = "blocked",
-        //     .key = "B",
+        //     .slug = "blocked",
         //     .confirm = false,
         //     .steps = .{ .{ .status = "Blocked" }, .{ .add_labels = .{"Blocked: Other"} } },
         // },
@@ -47,8 +46,7 @@
         // Assign the ticket to you, then open a cmux workspace with Claude
         // triaging it.
         // .{
-        //     .name = "triage",
-        //     .key = "t",
+        //     .slug = "triage",
         //     .confirm = false,
         //     .steps = .{
         //         .{ .assign = "me" },
@@ -58,23 +56,24 @@
 
         // A single shell command still works: .command is one .run step.
         // .{
-        //     .name = "worktree",
-        //     .key = "w",
+        //     .slug = "worktree",
         //     .command = "cmux workspace create --name {{id}} --cwd ~/Code/canary --focus true --command \"wt switch --create $LINEAR_ISSUE_BRANCH -x claude\"",
         // },
     },
 
-    // Open the action menu with space, then press an action's key. Menu
-    // keys can be any printable character, except the built-ins' own:
-    // a (assign) S (status) c (comment) R (reply) e (react).
-
-    // Built-in actions: "open" (o), "copy-id" (y), "copy-branch" (b).
-    // To replace one, give your action the same name ("open", ...); another
-    // name on the same key is an error. Or turn it off:
+    // Open the action menu with space and type to search it (fuzzy: "blk"
+    // finds "blocked"); enter runs the one highlighted.
+    //
+    // Built-in action slugs, for keybindings:
+    //     assign  status  comment  reply  react
+    // Default actions, which you can replace (give yours the same slug) or
+    // turn off:
+    //     open  copy-id  copy-branch
     // .disable_defaults = .{"copy-branch"},
 
-    // Keys that run an action straight from the list, without the menu.
-    // Defaults: a = assign, S = status, c = comment, R = reply, e = react.
+    // Keys that run an action (by slug) straight from the list, without the
+    // menu. Defaults: a = assign, S = status, c = comment, R = reply,
+    // e = react.
     // Your bindings are added to these; binding a key that already has a
     // default replaces it. Write a key as "t" or "ctrl+t". ltui's own keys
     // (j k h l g G [ ] 1-9 / s p r ? q space, ctrl+c/d/u) can't be bound.

@@ -18,6 +18,7 @@ const preview = @import("preview.zig");
 const images = @import("images.zig");
 const emoji = @import("emoji.zig");
 const picker = @import("picker.zig");
+const fuzzy = @import("fuzzy.zig");
 const draft = @import("draft.zig");
 const columns = @import("columns.zig");
 const resolve = @import("resolve.zig");
@@ -325,20 +326,48 @@ pub const FetchResult = struct {
 };
 
 /// One row of the action menu.
-pub const MenuEntry = struct { key: u8, name: []const u8, description: []const u8, builtin: bool };
+pub const MenuEntry = struct { slug: []const u8, description: []const u8, builtin: bool };
 
 /// The action menu: the built-in actions, then config's in config order,
 /// each described by its steps.
 pub fn menuEntries(arena: std.mem.Allocator, cfg: config.Config) ![]MenuEntry {
     const n = config.builtin_actions.len;
     const out = try arena.alloc(MenuEntry, n + cfg.actions.len);
-    for (config.builtin_actions, out[0..n]) |b, *e| e.* = .{ .key = b.key, .name = b.name, .description = "", .builtin = true };
+    for (config.builtin_actions, out[0..n]) |b, *e| e.* = .{ .slug = b, .description = "", .builtin = true };
     for (cfg.actions, out[n..]) |a, *e| {
         var buf: [1]action.Step = undefined;
-        e.* = .{ .key = a.key[0], .name = a.name, .description = try action.describe(arena, a.allSteps(&buf)), .builtin = false };
+        e.* = .{ .slug = a.slug, .description = try action.describe(arena, a.allSteps(&buf)), .builtin = false };
     }
     return out;
 }
+
+/// The menu as narrowed by what you've typed: everything in menu order
+/// when nothing is typed, else the fuzzy matches, best first. A match in
+/// the slug always ranks above one found only in the description.
+pub fn searchMenu(arena: std.mem.Allocator, entries: []const MenuEntry, query: []const u8) ![]MenuEntry {
+    const q = std.mem.trim(u8, query, " ");
+    if (q.len == 0) return arena.dupe(MenuEntry, entries);
+    const Hit = struct { entry: MenuEntry, score: i32 };
+    var hits: std.ArrayList(Hit) = .empty;
+    for (entries) |e| {
+        const s = if (fuzzy.score(q, e.slug)) |s|
+            s + slug_first
+        else
+            fuzzy.score(q, e.description) orelse continue;
+        try hits.append(arena, .{ .entry = e, .score = s });
+    }
+    std.sort.insertion(Hit, hits.items, {}, struct {
+        fn better(_: void, a: Hit, b: Hit) bool {
+            return a.score > b.score;
+        }
+    }.better);
+    const out = try arena.alloc(MenuEntry, hits.items.len);
+    for (hits.items, out) |h, *o| o.* = h.entry;
+    return out;
+}
+
+/// More than any description match can score, so slug matches come first.
+const slug_first = 1000;
 
 /// The action a global keybinding runs for `key`, if any.
 pub fn boundAction(cfg: config.Config, key: vaxis.Key) ?[]const u8 {
@@ -1002,7 +1031,7 @@ pub const App = struct {
         return .{ .ready = .{ .options = opts, .total = all.len } };
     }
 
-    fn inputText(self: *App, arena: std.mem.Allocator) ![]const u8 {
+    pub fn inputText(self: *App, arena: std.mem.Allocator) ![]const u8 {
         return std.mem.concat(arena, u8, &.{ self.input.buf.firstHalf(), self.input.buf.secondHalf() });
     }
 
@@ -1184,36 +1213,43 @@ pub const App = struct {
     // Linear in the background → its commands, filled in from the issue as
     // it is after the update → the footer says how it went.
 
-    /// Space: open the action menu on the selected issue.
+    /// Space: open the action menu on the selected issue, with an empty
+    /// search. Typing goes to `input`.
     fn openMenu(self: *App) void {
         const tab = self.activeTab() orelse return;
         if (tab.selected() == null) return self.setStatus(.err, "no issue selected", .{});
         self.cancelWaitingRun();
+        self.input.clearRetainingCapacity();
         self.menu_choice = 0;
         self.mode = .menu;
+    }
+
+    /// The menu's entries as narrowed by the search, best first.
+    pub fn menuView(self: *App, arena: std.mem.Allocator) ![]MenuEntry {
+        const entries = try menuEntries(arena, self.cfg);
+        return searchMenu(arena, entries, try self.inputText(arena));
     }
 
     fn onMenuKey(self: *App, key: vaxis.Key) !void {
         const Key = vaxis.Key;
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
-        // Names point into config, so they outlive `arena`.
-        const entries = try menuEntries(arena.allocator(), self.cfg);
-        if (key.matches(Key.escape, .{}) or key.matches(Key.space, .{})) {
+        // Slugs point into config, so they outlive `arena`.
+        const shown = try self.menuView(arena.allocator());
+        if (key.matches(Key.escape, .{})) {
             self.mode = .normal;
-        } else if (key.matches(Key.down, .{}) or key.matches('n', .{ .ctrl = true })) {
-            if (self.menu_choice + 1 < entries.len) self.menu_choice += 1;
-        } else if (key.matches(Key.up, .{}) or key.matches('p', .{ .ctrl = true })) {
+        } else if (key.matches(Key.down, .{}) or key.matches('n', .{ .ctrl = true }) or key.matches(Key.tab, .{})) {
+            if (self.menu_choice + 1 < shown.len) self.menu_choice += 1;
+        } else if (key.matches(Key.up, .{}) or key.matches('p', .{ .ctrl = true }) or key.matches(Key.tab, .{ .shift = true })) {
             self.menu_choice -|= 1;
         } else if (key.matches(Key.enter, .{})) {
-            if (self.menu_choice >= entries.len) return;
+            if (self.menu_choice >= shown.len) return;
             self.mode = .normal;
-            try self.startAction(entries[self.menu_choice].name);
-        } else for (entries) |e| {
-            // j and k are menu keys here, not movement.
-            if (!key.matches(e.key, .{})) continue;
-            self.mode = .normal;
-            return self.startAction(e.name);
+            try self.startAction(shown[self.menu_choice].slug);
+        } else {
+            // Everything else edits the search; the best match is on top.
+            try self.input.update(.{ .key_press = key });
+            self.menu_choice = 0;
         }
     }
 
@@ -1229,7 +1265,7 @@ pub const App = struct {
         if (std.mem.eql(u8, name, "comment")) return self.startComment();
         if (std.mem.eql(u8, name, "reply")) return self.startReply();
         if (std.mem.eql(u8, name, "react")) return self.startReact();
-        for (self.cfg.actions) |a| if (std.mem.eql(u8, a.name, name)) {
+        for (self.cfg.actions) |a| if (std.mem.eql(u8, a.slug, name)) {
             // Only commands, and nothing to confirm: just run them.
             if (!a.hasLinearStep() and !a.confirms()) return self.runCommands(a);
             return self.beginRun(a);
@@ -1262,7 +1298,7 @@ pub const App = struct {
         if (changes_linear) {
             self.loadIssueLabels(run) catch {
                 // Like a failed teams fetch: say so, and the app goes on.
-                self.setStatus(.err, "{s}: couldn't start", .{a.name});
+                self.setStatus(.err, "{s}: couldn't start", .{a.slug});
                 run.destroy(self.gpa);
                 return;
             };
@@ -1274,7 +1310,7 @@ pub const App = struct {
         }
         self.dropRun(); // one run at a time (startAction has already dropped it)
         self.run = run;
-        if (changes_linear) self.setStatus(.info, "{s}: loading…", .{a.name}) else self.advance(.key);
+        if (changes_linear) self.setStatus(.info, "{s}: loading…", .{a.slug}) else self.advance(.key);
     }
 
     fn loadIssueLabels(self: *App, run: *Run) !void {
@@ -1365,7 +1401,7 @@ pub const App = struct {
         // cancelled it): its picker or summary must not take over keys
         // meant for that.
         if (self.mode != .normal) {
-            self.setStatus(.info, "{s}: cancelled", .{run.action.name});
+            self.setStatus(.info, "{s}: cancelled", .{run.action.slug});
             return self.dropRun();
         }
         self.tryAdvance(by) catch |err| self.failRun("{s}", .{@errorName(err)});
@@ -1378,7 +1414,7 @@ pub const App = struct {
     fn cancelWaitingRun(self: *App) void {
         const run = self.run orelse return;
         if (run.waiting == null) return;
-        self.setStatus(.info, "{s}: cancelled", .{run.action.name});
+        self.setStatus(.info, "{s}: cancelled", .{run.action.slug});
         self.dropRun();
     }
 
@@ -1421,14 +1457,14 @@ pub const App = struct {
             .need_teams => {
                 run.waiting = .teams;
                 self.loadTeams() catch return self.failRun("couldn't start loading teams", .{});
-                self.setStatus(.info, "{s}: loading…", .{run.action.name});
+                self.setStatus(.info, "{s}: loading…", .{run.action.slug});
             },
             .need_team => |id| {
                 const team = try ra.dupe(u8, id);
                 run.waiting = .{ .team = team };
                 self.loadChoices(team);
                 if (!self.choicesLoading(team)) return self.failRun("couldn't start loading the team's statuses and labels", .{});
-                self.setStatus(.info, "{s}: loading…", .{run.action.name});
+                self.setStatus(.info, "{s}: loading…", .{run.action.slug});
             },
             .ask => |q| {
                 if (guardsEnter(.picker, by)) run.shown_at = opened;
@@ -1514,11 +1550,11 @@ pub const App = struct {
         if (self.mode == .summary) self.mode = .normal;
         self.run = null;
         if (hasChanges(run.plan.?.changes))
-            self.setStatus(.info, "{s}: updating {s}…", .{ run.action.name, run.ticket.identifier })
+            self.setStatus(.info, "{s}: updating {s}…", .{ run.action.slug, run.ticket.identifier })
         else
-            self.setStatus(.info, "running {s}…", .{run.action.name});
+            self.setStatus(.info, "running {s}…", .{run.action.slug});
         self.group.concurrent(self.io, applyTask, .{ self, run }) catch {
-            self.setStatus(.err, "couldn't start {s}", .{run.action.name});
+            self.setStatus(.err, "couldn't start {s}", .{run.action.slug});
             run.destroy(self.gpa);
             return;
         };
@@ -1569,7 +1605,7 @@ pub const App = struct {
     fn onActionApplied(self: *App, run: *Run) void {
         defer run.destroy(self.gpa);
         self.applying = false;
-        const name = run.action.name;
+        const name = run.action.slug;
         const o = run.outcome;
         if (o.update_failed) |msg|
             return self.setStatus(.err, "{s}: couldn't update {s}, nothing changed: {s}", .{ name, run.ticket.identifier, msg });
@@ -1595,7 +1631,7 @@ pub const App = struct {
     /// Esc on a run's picker or summary: stop, having sent nothing.
     fn cancelRun(self: *App) void {
         const run = self.run orelse return self.closePick();
-        self.setStatus(.info, "{s}: cancelled; nothing changed", .{run.action.name});
+        self.setStatus(.info, "{s}: cancelled; nothing changed", .{run.action.slug});
         self.dropRun();
     }
 
@@ -1603,7 +1639,7 @@ pub const App = struct {
     fn failRun(self: *App, comptime fmt: []const u8, args: anytype) void {
         const run = self.run orelse return;
         // Formatted before the run (which may hold `args`) is freed.
-        self.setStatus(.err, "{s}: " ++ fmt, .{run.action.name} ++ args);
+        self.setStatus(.err, "{s}: " ++ fmt, .{run.action.slug} ++ args);
         self.dropRun();
     }
 
@@ -2358,7 +2394,7 @@ pub const App = struct {
         // Everything the task needs is copied now: the issue's strings belong
         // to the tab's data, which a refresh could free while the task runs.
         const job = try self.gpa.create(ActionJob);
-        job.* = .{ .arena = .init(self.gpa), .name = a.name, .commands = &.{}, .env = undefined };
+        job.* = .{ .arena = .init(self.gpa), .name = a.slug, .commands = &.{}, .env = undefined };
         errdefer job.destroy(self.gpa);
         const ja = job.arena.allocator();
         var buf: [1]action.Step = undefined;
@@ -2368,7 +2404,7 @@ pub const App = struct {
                 error.OutOfMemory => return error.OutOfMemory,
                 // Templates are validated when config loads, so this is a bug.
                 else => {
-                    self.setStatus(.err, "{s}: bad command template", .{a.name});
+                    self.setStatus(.err, "{s}: bad command template", .{a.slug});
                     job.destroy(self.gpa);
                     return;
                 },
@@ -2379,9 +2415,9 @@ pub const App = struct {
         job.env = try self.env.clone(ja);
         try action.putIssueEnv(&job.env, issue);
 
-        self.setStatus(.info, "running {s}…", .{a.name});
+        self.setStatus(.info, "running {s}…", .{a.slug});
         self.group.concurrent(self.io, actionTask, .{ self, job }) catch {
-            self.setStatus(.err, "couldn't start {s}", .{a.name});
+            self.setStatus(.err, "couldn't start {s}", .{a.slug});
             job.destroy(self.gpa);
         };
     }
@@ -2490,8 +2526,7 @@ fn copyAction(arena: std.mem.Allocator, a: action.Action) !action.Action {
         .unassign, .priority, .ask => s,
     };
     return .{
-        .name = try arena.dupe(u8, a.name),
-        .key = try arena.dupe(u8, a.key),
+        .slug = try arena.dupe(u8, a.slug),
         .steps = out,
         .confirm = a.confirm,
     };
@@ -2611,10 +2646,10 @@ test "moving the selection skips group headers and stops at the ends" {
 const test_config =
     \\.{
     \\    .actions = .{
-    \\        .{ .name = "misrouted", .key = "m", .steps = .{ .{ .ask = .team }, .{ .add_labels = .{"Misrouted"} } } },
-    \\        .{ .name = "blocked", .key = "B", .confirm = false, .steps = .{ .{ .status = "Blocked" }, .{ .add_labels = .{"Blocked: Other"} } } },
-    \\        .{ .name = "triage", .key = "t", .confirm = false, .steps = .{ .{ .assign = "me" }, .{ .run = "echo {{id}}" } } },
-    \\        .{ .name = "worktree", .key = "w", .command = "wt switch --create {{branch}}" },
+    \\        .{ .slug = "misrouted", .steps = .{ .{ .ask = .team }, .{ .add_labels = .{"Misrouted"} } } },
+    \\        .{ .slug = "blocked", .confirm = false, .steps = .{ .{ .status = "Blocked" }, .{ .add_labels = .{"Blocked: Other"} } } },
+    \\        .{ .slug = "triage", .confirm = false, .steps = .{ .{ .assign = "me" }, .{ .run = "echo {{id}}" } } },
+    \\        .{ .slug = "worktree", .command = "wt switch --create {{branch}}" },
     \\    },
     \\    .keybindings = .{ .{ .key = "ctrl+b", .action = "blocked" }, .{ .key = "t", .action = "triage" } },
     \\}
@@ -2630,30 +2665,55 @@ test "menu lists built-ins then config actions" {
     const cfg = try testConfig(&arena);
     const entries = try menuEntries(arena.allocator(), cfg);
 
-    const builtins = [_]struct { u8, []const u8 }{ .{ 'a', "assign" }, .{ 'S', "status" }, .{ 'c', "comment" }, .{ 'R', "reply" }, .{ 'e', "react" } };
+    const builtins = [_][]const u8{ "assign", "status", "comment", "reply", "react" };
     try std.testing.expectEqual(builtins.len + cfg.actions.len, entries.len);
     for (builtins, entries[0..builtins.len]) |want, e| {
-        try std.testing.expectEqual(want[0], e.key);
-        try std.testing.expectEqualStrings(want[1], e.name);
+        try std.testing.expectEqualStrings(want, e.slug);
         try std.testing.expect(e.builtin);
     }
     const rest = entries[builtins.len..];
-    const want = [_]struct { u8, []const u8, []const u8 }{
-        .{ 'm', "misrouted", "team…, + Misrouted" },
-        .{ 'B', "blocked", "→ Blocked, + Blocked: Other" },
-        .{ 't', "triage", "assign → me, echo {{id}}" },
-        .{ 'w', "worktree", "wt switch --create {{branch}}" },
-        .{ 'o', "open", "open {{url}}" },
-        .{ 'y', "copy-id", "printf %s {{id}} | pbcopy" },
-        .{ 'b', "copy-branch", "printf %s {{branch}} | pbcopy" },
+    const want = [_]struct { []const u8, []const u8 }{
+        .{ "misrouted", "team…, + Misrouted" },
+        .{ "blocked", "→ Blocked, + Blocked: Other" },
+        .{ "triage", "assign → me, echo {{id}}" },
+        .{ "worktree", "wt switch --create {{branch}}" },
+        .{ "open", "open {{url}}" },
+        .{ "copy-id", "printf %s {{id}} | pbcopy" },
+        .{ "copy-branch", "printf %s {{branch}} | pbcopy" },
     };
     try std.testing.expectEqual(want.len, rest.len);
     for (want, rest) |w, e| {
-        try std.testing.expectEqual(w[0], e.key);
-        try std.testing.expectEqualStrings(w[1], e.name);
-        try std.testing.expectEqualStrings(w[2], e.description);
+        try std.testing.expectEqualStrings(w[0], e.slug);
+        try std.testing.expectEqualStrings(w[1], e.description);
         try std.testing.expect(!e.builtin);
     }
+}
+
+test "searching the menu ranks slug matches first, then description matches" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const entries = try menuEntries(a, try testConfig(&arena));
+
+    // Nothing typed: everything, in menu order.
+    const all = try searchMenu(a, entries, "  ");
+    try std.testing.expectEqual(entries.len, all.len);
+    try std.testing.expectEqualStrings("assign", all[0].slug);
+
+    // Letters in order, not side by side.
+    const blk = try searchMenu(a, entries, "blk");
+    try std.testing.expectEqualStrings("blocked", blk[0].slug);
+
+    // "cpb": copy-branch beats copy-id (no b) and anything else.
+    const cpb = try searchMenu(a, entries, "cpb");
+    try std.testing.expectEqualStrings("copy-branch", cpb[0].slug);
+
+    // Found only in a description ("pbcopy"), after every slug match.
+    const pbcopy = try searchMenu(a, entries, "pbcopy");
+    try std.testing.expectEqual(@as(usize, 2), pbcopy.len);
+    try std.testing.expectEqualStrings("copy-id", pbcopy[0].slug);
+
+    try std.testing.expectEqual(@as(usize, 0), (try searchMenu(a, entries, "zzzz")).len);
 }
 
 test "global bindings find their action" {
@@ -2689,8 +2749,8 @@ test "the summary always ignores a quick Enter; a picker only when data opened i
 
 test "a loose match shows the summary even when the action skips it" {
     const steps = [_]action.Step{.{ .status = "Blocked" }};
-    const quiet: action.Action = .{ .name = "blocked", .key = "B", .steps = &steps, .confirm = false };
-    const asks: action.Action = .{ .name = "blocked", .key = "B", .steps = &steps };
+    const quiet: action.Action = .{ .slug = "blocked", .steps = &steps, .confirm = false };
+    const asks: action.Action = .{ .slug = "blocked", .steps = &steps };
     const exact: resolve.Plan = .{ .changes = .{ .state_id = "s" }, .summary = &.{}, .runs = &.{}, .nothing_to_do = false };
     var loose = exact;
     loose.loose = true;
@@ -2756,7 +2816,7 @@ test "starting an action over a run still loading says that run was cancelled" {
     defer app.input.deinit();
     defer app.status.text.deinit(gpa);
     const run = try gpa.create(Run);
-    run.* = .{ .arena = .init(gpa), .action = .{ .name = "blocked", .key = "B" }, .ticket = undefined, .uuid = "", .issue = undefined, .answers = &.{}, .waiting = .labels };
+    run.* = .{ .arena = .init(gpa), .action = .{ .slug = "blocked" }, .ticket = undefined, .uuid = "", .issue = undefined, .answers = &.{}, .waiting = .labels };
     app.run = run;
     // No tab, so the status picker opens nothing and leaves the footer be.
     try app.startAction("status");
