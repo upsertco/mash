@@ -70,6 +70,8 @@ pub const TeamChoices = struct {
     /// Everyone else active in the workspace, by name. Only offered once
     /// you search, so the list itself stays your team.
     others: []const Person = &.{},
+    /// The team's labels plus the workspace's.
+    labels: []const Label = &.{},
 
     pub const State = struct {
         id: []const u8,
@@ -87,6 +89,22 @@ pub const TeamChoices = struct {
         display_name: []const u8,
     };
 };
+
+/// An issue label. Group labels hold others ("Blocked" holds
+/// "Blocked: Other"); a child names its group in `parent_id`.
+pub const Label = struct {
+    id: []const u8,
+    name: []const u8,
+    /// null: a workspace label, usable on any team.
+    team_id: ?[]const u8 = null,
+    is_group: bool = false,
+    parent_id: ?[]const u8 = null,
+};
+
+pub const Team = struct { id: []const u8, key: []const u8, name: []const u8 };
+
+/// What an issue carries now: its labels and its cycle.
+pub const IssueLabels = struct { labels: []const Label, cycle_id: ?[]const u8 };
 
 /// What has happened on an issue: status changes and comments, oldest
 /// first, with each comment's replies right after it.
