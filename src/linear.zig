@@ -137,8 +137,9 @@ const label_fields = "nodes { id name isGroup team { id } parent { id } }";
 /// A team's labels plus the workspace's (those with no team). Its own
 /// request, so the choices query stays under Linear's complexity limit.
 const labels_query =
-    \\query($id: ID) {
-    \\  issueLabels(first: 250, filter: { or: [ { team: { id: { eq: $id } } }, { team: { null: true } } ] }) {
+    \\query($id: ID, $after: String) {
+    \\  issueLabels(first: 250, after: $after, filter: { or: [ { team: { id: { eq: $id } } }, { team: { null: true } } ] }) {
+    \\    pageInfo { hasNextPage endCursor }
 ++ "    " ++ label_fields ++ "\n  }\n}";
 
 const teams_query = "query { teams(first: 250) { nodes { id key name } } }";
@@ -432,9 +433,9 @@ fn labelsOf(arena: std.mem.Allocator, nodes: []const LabelNode) ![]model.Label {
 }
 
 /// The labels a team can use: its own and the workspace's.
-pub fn decodeLabels(arena: std.mem.Allocator, body: []const u8, diag: *Diagnostic) DecodeError![]model.Label {
-    const data = try decode(struct { issueLabels: struct { nodes: []const LabelNode } }, arena, body, diag);
-    return labelsOf(arena, data.issueLabels.nodes);
+pub fn decodeLabels(arena: std.mem.Allocator, body: []const u8, diag: *Diagnostic) DecodeError!struct { labels: []model.Label, next: ?[]const u8 } {
+    const data = try decode(struct { issueLabels: struct { pageInfo: PageInfo, nodes: []const LabelNode } }, arena, body, diag);
+    return .{ .labels = try labelsOf(arena, data.issueLabels.nodes), .next = nextCursor(data.issueLabels.pageInfo) };
 }
 
 /// One more page of the workspace's people.
@@ -858,8 +859,16 @@ pub const Client = struct {
             cursor = more.next;
         }
         choices.others = try finishOthers(arena, choices, all.items);
-        const labels = try self.post(arena, labels_query, .{ .id = team_id }, .any_failure, diag);
-        choices.labels = try decodeLabels(arena, labels, diag);
+        var labels: std.ArrayList(model.Label) = .empty;
+        var after: ?[]const u8 = null;
+        while (true) {
+            const body = try self.post(arena, labels_query, .{ .id = team_id, .after = after }, .any_failure, diag);
+            const more = try decodeLabels(arena, body, diag);
+            try labels.appendSlice(arena, more.labels);
+            after = more.next orelse break;
+            if (labels.items.len >= max_users) break;
+        }
+        choices.labels = labels.items;
         return choices;
     }
 
@@ -1401,13 +1410,15 @@ test "labels decode with groups and teams" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var diag: Diagnostic = .{};
-    const labels = try decodeLabels(arena.allocator(),
-        \\{"data":{"issueLabels":{"nodes":[
+    const page = try decodeLabels(arena.allocator(),
+        \\{"data":{"issueLabels":{"pageInfo":{"hasNextPage":true,"endCursor":"c2"},"nodes":[
         \\{"id":"g1","name":"Blocked","isGroup":true,"team":null,"parent":null},
         \\{"id":"c1","name":"Blocked: Other","isGroup":false,"team":null,"parent":{"id":"g1"}},
         \\{"id":"t1","name":"Bug","isGroup":false,"team":{"id":"team-1"},"parent":null}
         \\]}}}
     , &diag);
+    try testing.expectEqualStrings("c2", page.next.?);
+    const labels = page.labels;
     try testing.expectEqual(3, labels.len);
     try testing.expect(labels[0].is_group);
     try testing.expectEqual(null, labels[0].team_id);
@@ -1416,6 +1427,17 @@ test "labels decode with groups and teams" {
     try testing.expect(!labels[1].is_group);
     try testing.expectEqualStrings("team-1", labels[2].team_id.?);
     try testing.expectEqual(null, labels[2].parent_id);
+}
+
+test "labels page on until the last one" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const last = try decodeLabels(arena.allocator(),
+        \\{"data":{"issueLabels":{"pageInfo":{"hasNextPage":false,"endCursor":"c9"},"nodes":[]}}}
+    , &diag);
+    try testing.expectEqual(null, last.next);
+    try testing.expectEqual(0, last.labels.len);
 }
 
 /// Run `apply` against a fake Linear that answers `reply`; the request body
