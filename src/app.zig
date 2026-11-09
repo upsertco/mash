@@ -41,7 +41,8 @@ pub const Event = union(enum) {
     choices_done: *ChoicesResult,
     updated: *UpdateJob,
     commented: *CommentJob,
-    /// A run's issue labels and cycle, fetched before resolving its steps.
+    /// A run's issue as it is now (labels, cycle, team, status...),
+    /// fetched before resolving its steps.
     labels_done: *LabelsResult,
     teams_done: *TeamsResult,
     /// A run is back from Linear and its commands; `Run.outcome` says how
@@ -67,14 +68,16 @@ pub const Run = struct {
     /// Per step: the id picked when it asked; null until then.
     answers: []?[]const u8,
     plan: ?resolve.Plan = null,
-    /// The issue's labels and cycle, once fetched.
+    /// The issue's labels and cycle, once fetched (with the rest of
+    /// `ticket`, fresh from Linear).
     current: ?model.IssueLabels = null,
     /// What it waits for before it can go on, if anything.
     waiting: ?Wait = null,
     /// The step the open picker answers.
     asking: usize = 0,
-    /// When its picker or summary appeared on its own (data arrived), on
-    /// the awake clock; null when a key opened it. See `enterAccepted`.
+    /// When its summary, or a picker that appeared on its own (data
+    /// arrived), opened, on the awake clock; null for a picker a key opened.
+    /// See `guardsEnter` and `enterAccepted`.
     shown_at: ?i96 = null,
     /// The environment for its commands, made when it's applied.
     env: ?std.process.Environ.Map = null,
@@ -100,13 +103,14 @@ pub const Run = struct {
     }
 };
 
-/// An issue's labels and cycle as fetched for run `run_id` (or why not).
+/// An issue as it is now (its labels and cycle, team, status, assignee and
+/// priority) as fetched for run `run_id` (or why not).
 pub const LabelsResult = struct {
     arena: std.heap.ArenaAllocator,
     run_id: u32,
     /// The issue's uuid, in `arena`.
     uuid: []const u8,
-    outcome: union(enum) { ready: model.IssueLabels, failed: []const u8 },
+    outcome: union(enum) { ready: model.IssueNow, failed: []const u8 },
 
     fn destroy(self: *LabelsResult, gpa: std.mem.Allocator) void {
         self.arena.deinit();
@@ -1216,7 +1220,9 @@ pub const App = struct {
     /// Run the action named `name` on the selected issue, from the menu or
     /// a keybinding.
     fn startAction(self: *App, name: []const u8) !void {
-        // A run still waiting for data gives way to what you asked for now.
+        // A run still waiting for data gives way to what you asked for now,
+        // saying so (the new action's own footer, if any, follows).
+        self.cancelWaitingRun();
         self.dropRun();
         if (std.mem.eql(u8, name, "assign")) return self.startPick(.assignee);
         if (std.mem.eql(u8, name, "status")) return self.startPick(.status);
@@ -1254,7 +1260,12 @@ pub const App = struct {
         self.run_id +%= 1;
         run.id = self.run_id;
         if (changes_linear) {
-            try self.loadIssueLabels(run);
+            self.loadIssueLabels(run) catch {
+                // Like a failed teams fetch: say so, and the app goes on.
+                self.setStatus(.err, "{s}: couldn't start", .{a.name});
+                run.destroy(self.gpa);
+                return;
+            };
             run.waiting = .labels;
         } else {
             // Only commands: no step looks at the labels.
@@ -1276,7 +1287,7 @@ pub const App = struct {
 
     fn labelsTask(self: *App, res: *LabelsResult) void {
         var diag: linear.Diagnostic = .{};
-        res.outcome = if (self.client.issueLabels(res.arena.allocator(), res.uuid, &diag)) |l|
+        res.outcome = if (self.client.issueNow(res.arena.allocator(), res.uuid, &diag)) |l|
             .{ .ready = l }
         else |err|
             .{ .failed = failMessage(diag, err) };
@@ -1288,11 +1299,12 @@ pub const App = struct {
         const run = self.run orelse return;
         if (run.id != res.run_id) return; // for a run that was dropped
         switch (res.outcome) {
-            .failed => |msg| self.failRun("couldn't load {s}'s labels: {s}", .{ run.ticket.identifier, msg }),
-            .ready => |l| {
-                const copy = copyIssueLabels(run.arena.allocator(), l) catch return self.failRun("out of memory", .{});
-                run.current = copy;
-                run.ticket.current = copy;
+            .failed => |msg| self.failRun("couldn't load {s}: {s}", .{ run.ticket.identifier, msg }),
+            .ready => |fresh| {
+                // The list the run started from can be minutes old: resolve
+                // against the issue as Linear has it now.
+                run.ticket = ticketNow(run.arena.allocator(), run.ticket.identifier, fresh) catch return self.failRun("out of memory", .{});
+                run.current = run.ticket.current;
                 self.advance(.data);
             },
         }
@@ -1401,9 +1413,10 @@ pub const App = struct {
             .answers = run.answers,
         });
         run.waiting = null;
-        // A picker or summary that appears because data arrived ignores
-        // Enter for a moment: a key already on its way wasn't meant for it.
-        run.shown_at = if (by == .data) std.Io.Clock.awake.now(self.io).nanoseconds else null;
+        // A box that ignores Enter for a moment (see `guardsEnter`) counts
+        // from now.
+        const opened = std.Io.Clock.awake.now(self.io).nanoseconds;
+        run.shown_at = null;
         switch (result) {
             .need_teams => {
                 run.waiting = .teams;
@@ -1417,7 +1430,10 @@ pub const App = struct {
                 if (!self.choicesLoading(team)) return self.failRun("couldn't start loading the team's statuses and labels", .{});
                 self.setStatus(.info, "{s}: loading…", .{run.action.name});
             },
-            .ask => |q| try self.askRun(run, q),
+            .ask => |q| {
+                if (guardsEnter(.picker, by)) run.shown_at = opened;
+                try self.askRun(run, q);
+            },
             .fail => |msg| self.failRun("{s}", .{msg}),
             .ready => |plan| {
                 run.plan = try copyPlan(ra, plan);
@@ -1425,8 +1441,9 @@ pub const App = struct {
                     self.setStatus(.info, "{s}: nothing to change", .{run.ticket.identifier});
                     return self.dropRun();
                 }
-                if (!run.action.confirms()) return self.apply();
+                if (!showsSummary(run.action, plan)) return self.apply();
                 if (self.status.kind == .info) self.status.kind = .none; // done loading
+                if (guardsEnter(.summary, by)) run.shown_at = opened;
                 self.mode = .summary;
             },
         }
@@ -1528,11 +1545,7 @@ pub const App = struct {
             };
             run.outcome.updated = true;
             // The commands see the issue as it is now.
-            issue.identifier = u.identifier;
-            issue.url = u.url;
-            issue.branch = u.branch;
-            issue.team = u.team;
-            issue.status = u.status;
+            issue = afterUpdate(issue, u);
         }
         run.outcome.identifier = issue.identifier;
         if (plan.runs.len == 0) return;
@@ -2409,6 +2422,33 @@ fn lastLine(text: []const u8) ?[]const u8 {
 /// can't confirm it.
 const enter_guard_ns: i96 = 300 * std.time.ns_per_ms;
 
+/// Whether a run's box ignores Enter for a moment when it opens. The
+/// summary always does: confirming it writes to Linear, so two quick Enters
+/// (one answering a picker) mustn't send it unread. A picker only when data
+/// opened it, not a key.
+fn guardsEnter(box: enum { picker, summary }, by: App.Trigger) bool {
+    return box == .summary or by == .data;
+}
+
+/// Whether a run shows its summary before applying `plan`: when the action
+/// asks to, or when a name matched only loosely and may not be what the
+/// config meant, whatever the action says.
+fn showsSummary(a: action.Action, plan: resolve.Plan) bool {
+    return a.confirms() or plan.loose;
+}
+
+/// `issue` as an update left it, for the commands after it. A field Linear
+/// didn't send back ("") keeps the issue's own value.
+fn afterUpdate(issue: model.Issue, u: linear.Client.Updated) model.Issue {
+    var out = issue;
+    if (u.identifier.len > 0) out.identifier = u.identifier;
+    if (u.url.len > 0) out.url = u.url;
+    if (u.branch.len > 0) out.branch = u.branch;
+    if (u.team.len > 0) out.team = u.team;
+    if (u.status.len > 0) out.status = u.status;
+    return out;
+}
+
 /// Whether Enter may answer or confirm a run's box shown at `shown_at`
 /// (null: a key opened it) when it's now `now`.
 fn enterAccepted(shown_at: ?i96, now: i96) bool {
@@ -2468,7 +2508,8 @@ fn copyIssue(arena: std.mem.Allocator, issue: model.Issue) !model.Issue {
     return out;
 }
 
-/// The ticket as `resolve` needs it; its labels come later.
+/// The ticket as `resolve` needs it, from the list; its labels come later,
+/// with the rest fresh from Linear (`ticketNow`).
 fn ticketOf(issue: model.Issue) resolve.Ticket {
     return .{
         .identifier = issue.identifier,
@@ -2480,6 +2521,22 @@ fn ticketOf(issue: model.Issue) resolve.Ticket {
         .assignee_id = issue.assignee_id,
         .priority = issue.priority,
         .current = .{ .labels = &.{}, .cycle_id = null },
+    };
+}
+
+/// The ticket as `resolve` needs it, from the issue as Linear has it now;
+/// copied into `arena`.
+fn ticketNow(arena: std.mem.Allocator, identifier: []const u8, now: model.IssueNow) !resolve.Ticket {
+    return .{
+        .identifier = identifier,
+        .team_id = try arena.dupe(u8, now.team_id),
+        .team_key = try arena.dupe(u8, now.team_key),
+        .state_id = try arena.dupe(u8, now.state_id),
+        .state_name = try arena.dupe(u8, now.state_name),
+        .state_type = now.state_type,
+        .assignee_id = try arena.dupe(u8, now.assignee_id),
+        .priority = now.priority,
+        .current = try copyIssueLabels(arena, now.current),
     };
 }
 
@@ -2520,6 +2577,7 @@ fn copyPlan(arena: std.mem.Allocator, p: resolve.Plan) !resolve.Plan {
         .summary = try dupeStrings(arena, p.summary),
         .runs = try dupeStrings(arena, p.runs),
         .nothing_to_do = p.nothing_to_do,
+        .loose = p.loose,
     };
 }
 
@@ -2554,11 +2612,11 @@ const test_config =
     \\.{
     \\    .actions = .{
     \\        .{ .name = "misrouted", .key = "m", .steps = .{ .{ .ask = .team }, .{ .add_labels = .{"Misrouted"} } } },
-    \\        .{ .name = "blocked", .key = "x", .steps = .{ .{ .status = "Blocked" }, .{ .add_labels = .{"Blocked"} } } },
+    \\        .{ .name = "blocked", .key = "B", .confirm = false, .steps = .{ .{ .status = "Blocked" }, .{ .add_labels = .{"Blocked: Other"} } } },
     \\        .{ .name = "triage", .key = "t", .confirm = false, .steps = .{ .{ .assign = "me" }, .{ .run = "echo {{id}}" } } },
     \\        .{ .name = "worktree", .key = "w", .command = "wt switch --create {{branch}}" },
     \\    },
-    \\    .keybindings = .{ .{ .key = "t", .action = "triage" } },
+    \\    .keybindings = .{ .{ .key = "ctrl+b", .action = "blocked" }, .{ .key = "t", .action = "triage" } },
     \\}
 ;
 
@@ -2582,8 +2640,8 @@ test "menu lists built-ins then config actions" {
     const rest = entries[builtins.len..];
     const want = [_]struct { u8, []const u8, []const u8 }{
         .{ 'm', "misrouted", "team…, + Misrouted" },
-        .{ 'x', "blocked", "→ Blocked, + Blocked" },
-        .{ 't', "triage", "→ me, echo {{id}}" },
+        .{ 'B', "blocked", "→ Blocked, + Blocked: Other" },
+        .{ 't', "triage", "assign → me, echo {{id}}" },
         .{ 'w', "worktree", "wt switch --create {{branch}}" },
         .{ 'o', "open", "open {{url}}" },
         .{ 'y', "copy-id", "printf %s {{id}} | pbcopy" },
@@ -2605,6 +2663,9 @@ test "global bindings find their action" {
     try std.testing.expectEqualStrings("assign", boundAction(cfg, .{ .codepoint = 'a' }).?);
     try std.testing.expectEqualStrings("status", boundAction(cfg, .{ .codepoint = 'S' }).?);
     try std.testing.expectEqualStrings("triage", boundAction(cfg, .{ .codepoint = 't' }).?);
+    try std.testing.expectEqualStrings("blocked", boundAction(cfg, .{ .codepoint = 'b', .mods = .{ .ctrl = true } }).?);
+    // React keeps e.
+    try std.testing.expectEqualStrings("react", boundAction(cfg, .{ .codepoint = 'e' }).?);
     try std.testing.expectEqual(@as(?[]const u8, null), boundAction(cfg, .{ .codepoint = 'j' }));
     // ctrl+a isn't a.
     try std.testing.expectEqual(@as(?[]const u8, null), boundAction(cfg, .{ .codepoint = 'a', .mods = .{ .ctrl = true } }));
@@ -2617,6 +2678,90 @@ test "enter is ignored for a moment on a box that appeared on its own" {
     try std.testing.expect(!enterAccepted(1000 * ms, 1299 * ms));
     try std.testing.expect(enterAccepted(1000 * ms, 1300 * ms));
     try std.testing.expect(enterAccepted(1000 * ms, 5000 * ms));
+}
+
+test "the summary always ignores a quick Enter; a picker only when data opened it" {
+    try std.testing.expect(guardsEnter(.summary, .key));
+    try std.testing.expect(guardsEnter(.summary, .data));
+    try std.testing.expect(guardsEnter(.picker, .data));
+    try std.testing.expect(!guardsEnter(.picker, .key));
+}
+
+test "a loose match shows the summary even when the action skips it" {
+    const steps = [_]action.Step{.{ .status = "Blocked" }};
+    const quiet: action.Action = .{ .name = "blocked", .key = "B", .steps = &steps, .confirm = false };
+    const asks: action.Action = .{ .name = "blocked", .key = "B", .steps = &steps };
+    const exact: resolve.Plan = .{ .changes = .{ .state_id = "s" }, .summary = &.{}, .runs = &.{}, .nothing_to_do = false };
+    var loose = exact;
+    loose.loose = true;
+    try std.testing.expect(!showsSummary(quiet, exact));
+    try std.testing.expect(showsSummary(quiet, loose));
+    try std.testing.expect(showsSummary(asks, exact));
+}
+
+test "commands see what the update left, or the issue as it was where Linear didn't say" {
+    const before: model.Issue = .{
+        .uuid = "u",
+        .identifier = "PMS-1",
+        .title = "t",
+        .url = "https://linear.app/x/issue/PMS-1",
+        .branch = "me/pms-1",
+        .team = "PMS",
+        .status = "Triage",
+        .state_type = .triage,
+    };
+    const moved = afterUpdate(before, .{ .identifier = "INT-7", .url = "https://linear.app/x/issue/INT-7", .branch = "me/int-7", .team = "INT", .status = "Backlog" });
+    try std.testing.expectEqualStrings("INT-7", moved.identifier);
+    try std.testing.expectEqualStrings("me/int-7", moved.branch);
+    try std.testing.expectEqualStrings("Backlog", moved.status);
+
+    const unknown = afterUpdate(before, .{});
+    try std.testing.expectEqualStrings("PMS-1", unknown.identifier);
+    try std.testing.expectEqualStrings("https://linear.app/x/issue/PMS-1", unknown.url);
+    try std.testing.expectEqualStrings("me/pms-1", unknown.branch);
+    try std.testing.expectEqualStrings("PMS", unknown.team);
+    try std.testing.expectEqualStrings("Triage", unknown.status);
+}
+
+test "the ticket a run resolves against is the issue as Linear has it now" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const t = try ticketNow(arena.allocator(), "PMS-1", .{
+        .team_id = "int",
+        .team_key = "INT",
+        .state_id = "s-b",
+        .state_name = "Backlog",
+        .state_type = .backlog,
+        .assignee_id = "u-ada",
+        .priority = 1,
+        .current = .{ .labels = &.{.{ .id = "l1", .name = "Bug" }}, .cycle_id = "cy" },
+    });
+    try std.testing.expectEqualStrings("PMS-1", t.identifier);
+    try std.testing.expectEqualStrings("int", t.team_id);
+    try std.testing.expectEqualStrings("INT", t.team_key);
+    try std.testing.expectEqualStrings("s-b", t.state_id);
+    try std.testing.expectEqualStrings("Backlog", t.state_name);
+    try std.testing.expectEqual(model.StateType.backlog, t.state_type);
+    try std.testing.expectEqualStrings("u-ada", t.assignee_id);
+    try std.testing.expectEqual(@as(u8, 1), t.priority);
+    try std.testing.expectEqualStrings("Bug", t.current.labels[0].name);
+    try std.testing.expectEqualStrings("cy", t.current.cycle_id.?);
+}
+
+test "starting an action over a run still loading says that run was cancelled" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var app = App.init(gpa, arena.allocator(), std.testing.io, undefined, undefined, undefined, try testConfig(&arena));
+    defer app.input.deinit();
+    defer app.status.text.deinit(gpa);
+    const run = try gpa.create(Run);
+    run.* = .{ .arena = .init(gpa), .action = .{ .name = "blocked", .key = "B" }, .ticket = undefined, .uuid = "", .issue = undefined, .answers = &.{}, .waiting = .labels };
+    app.run = run;
+    // No tab, so the status picker opens nothing and leaves the footer be.
+    try app.startAction("status");
+    try std.testing.expect(app.run == null);
+    try std.testing.expectEqualStrings("blocked: cancelled", app.status.text.items);
 }
 
 test "a plan with nothing to change sends no update" {

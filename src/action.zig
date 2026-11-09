@@ -76,7 +76,9 @@ pub fn describe(arena: std.mem.Allocator, steps: []const Step) ![]const u8 {
     for (steps, 0..) |s, i| {
         if (i > 0) try out.writer.writeAll(", ");
         switch (s) {
-            .status, .team, .assign => |v| try out.writer.print("→ {s}", .{v}),
+            .status => |v| try out.writer.print("→ {s}", .{v}),
+            .team => |v| try out.writer.print("team → {s}", .{v}),
+            .assign => |v| try out.writer.print("assign → {s}", .{v}),
             .add_labels => |ls| try writeLabels(&out.writer, "+ ", ls),
             .remove_labels => |ls| try writeLabels(&out.writer, "− ", ls),
             .unassign => try out.writer.writeAll("unassign"),
@@ -268,6 +270,12 @@ test "describe names each step" {
     try testing.expectEqualStrings("→ Blocked, + Blocked: Other", try describe(a, &.{
         .{ .status = "Blocked" }, .{ .add_labels = &.{"Blocked: Other"} },
     }));
+    // A team move and a status read differently.
+    try testing.expectEqualStrings("team → INT, → Triage", try describe(a, &.{
+        .{ .team = "INT" }, .{ .status = "Triage" },
+    }));
+    try testing.expectEqualStrings("assign → me", try describe(a, &.{.{ .assign = "me" }}));
+    try testing.expectEqualStrings("assign → Ada Lovelace", try describe(a, &.{.{ .assign = "Ada Lovelace" }}));
     try testing.expectEqualStrings("rex do start_triage", try describe(a, &.{.{ .run = "rex do start_triage" }}));
     try testing.expectEqualStrings("unassign", try describe(a, &.{.unassign}));
     try testing.expectEqualStrings("priority high", try describe(a, &.{.{ .priority = .high }}));

@@ -62,6 +62,9 @@ pub const Plan = struct {
     runs: []const []const u8,
     /// No Linear change and nothing to run.
     nothing_to_do: bool,
+    /// A name matched by only part of it (starts with, or contains), so
+    /// it may not be what the config meant: the summary is always shown.
+    loose: bool = false,
 };
 
 /// What `in.steps` do to the ticket, or what's needed first. Steps are taken
@@ -125,6 +128,8 @@ const Resolver = struct {
     replaced: std.ArrayList(Replaced) = .empty,
     items: std.ArrayList(Item) = .empty,
     runs: std.ArrayList([]const u8) = .empty,
+    /// A name so far matched by only part of it.
+    loose: bool = false,
 
     fn step(r: *Resolver, i: usize, s: action.Step) !?Result {
         switch (s) {
@@ -164,7 +169,7 @@ const Resolver = struct {
             if (cands.items.len == 0) {
                 const names = try r.arena.alloc([]const u8, all.len);
                 for (all, names) |t, *out| out.* = t.name;
-                for (try match(r.arena, names, n)) |k| try cands.append(r.arena, all[k]);
+                for (try r.matchName(names, n)) |k| try cands.append(r.arena, all[k]);
             }
             if (cands.items.len == 0) return try r.fail("no team like \"{s}\"", .{n});
             if (cands.items.len == 1) return r.moveTo(cands.items[0]);
@@ -203,7 +208,7 @@ const Resolver = struct {
         if (name) |n| {
             const names = try r.arena.alloc([]const u8, cands.len);
             for (cands, names) |s, *out| out.* = s.name;
-            const found = try match(r.arena, names, n);
+            const found = try r.matchName(names, n);
             if (found.len == 0) return try r.fail("no status like \"{s}\" in {s}", .{ n, r.target.key });
             const picked = try r.arena.alloc(State, found.len);
             for (found, picked) |k, *out| out.* = cands[k];
@@ -290,7 +295,7 @@ const Resolver = struct {
         const names = try r.arena.alloc([]const u8, usable.len);
         for (usable, names) |l, *out| out.* = l.name;
         var out: std.ArrayList(Label) = .empty;
-        for (try match(r.arena, names, name)) |k| {
+        for (try r.matchName(names, name)) |k| {
             const l = usable[k];
             if (!l.is_group) {
                 try appendNew(r.arena, &out, l);
@@ -335,17 +340,24 @@ const Resolver = struct {
 
     /// Take the named labels off, if the ticket has them. A group's name
     /// takes off whichever of its children the ticket has. Names must match
-    /// exactly: removing never guesses.
+    /// exactly: removing never guesses. A name no label has is a typo, and
+    /// fails rather than doing nothing unnoticed.
     fn removeLabels(r: *Resolver, names: []const []const u8) !?Result {
         const choices = r.data() orelse return .{ .need_team = r.target.id };
         const usable = try r.usableLabels(choices);
         const has = r.in.ticket.current.labels;
         for (names) |n| {
             const w = trim(n);
-            for (has) |l| if (std.ascii.eqlIgnoreCase(trim(l.name), w)) try r.drop(l);
-            for (usable) |g| if (g.is_group and std.ascii.eqlIgnoreCase(trim(g.name), w)) {
-                for (has) |l| if (isChildOf(l, g.id)) try r.drop(l);
+            var known = false;
+            for (has) |l| if (std.ascii.eqlIgnoreCase(trim(l.name), w)) {
+                known = true;
+                try r.drop(l);
             };
+            for (usable) |g| if (std.ascii.eqlIgnoreCase(trim(g.name), w)) {
+                known = true;
+                if (g.is_group) for (has) |l| if (isChildOf(l, g.id)) try r.drop(l);
+            };
+            if (!known) return try r.fail("no label like \"{s}\" in {s}", .{ n, r.target.key });
         }
         return null;
     }
@@ -367,7 +379,7 @@ const Resolver = struct {
             names[2 * k + 1] = p.display_name;
         }
         var cands: std.ArrayList(Person) = .empty;
-        for (try match(r.arena, names, name)) |k| try appendNew(r.arena, &cands, everyone[k / 2]);
+        for (try r.matchName(names, name)) |k| try appendNew(r.arena, &cands, everyone[k / 2]);
         if (cands.items.len == 0) return try r.fail("no one like \"{s}\"", .{name});
         if (cands.items.len == 1) return r.setAssignee(cands.items[0]);
         const id = r.answer(i) orelse {
@@ -486,6 +498,7 @@ const Resolver = struct {
             .summary = summary,
             .runs = r.runs.items,
             .nothing_to_do = !changes_anything and r.runs.items.len == 0,
+            .loose = r.loose,
         } };
     }
 
@@ -557,6 +570,13 @@ const Resolver = struct {
     fn note(r: *Resolver, item: Item) !void {
         for (r.items.items) |it| if (std.meta.activeTag(it) == std.meta.activeTag(item)) return;
         try r.items.append(r.arena, item);
+    }
+
+    /// `match`, noting when what it found isn't the whole name.
+    fn matchName(r: *Resolver, names: []const []const u8, want: []const u8) ![]usize {
+        const found = try match(r.arena, names, want);
+        if (found.len > 0 and !std.ascii.eqlIgnoreCase(trim(names[found[0]]), trim(want))) r.loose = true;
+        return found;
     }
 
     fn data(r: *Resolver) ?model.TeamChoices {
@@ -796,6 +816,33 @@ test "blocked: loose status match and a group label replacement" {
     try expectStrings(&.{"l-other"}, c.add_label_ids);
     try expectStrings(&.{"l-np"}, c.remove_label_ids);
     try expectStrings(&.{ "status → Blocked In Progress", "Blocked: Needs Product → Blocked: Other" }, plan.summary);
+    // "Blocked" only starts "Blocked In Progress": loose, so the summary
+    // shows whatever the action says.
+    try testing.expect(plan.loose);
+}
+
+test "a plan is loose only when a name matched by more than its whole" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const exact = [_]action.Step{ .{ .status = "blocked in progress" }, .{ .add_labels = &.{"Blocked: Other"} }, .{ .assign = "ada" } };
+    try testing.expect(!(try resolve(a, loaded(&exact, pms1))).ready.loose);
+    // A team by its key or its whole name is exact too.
+    const by_key = [_]action.Step{.{ .team = "INT" }};
+    try testing.expect(!(try resolve(a, loaded(&by_key, pms1))).ready.loose);
+    const by_name = [_]action.Step{.{ .team = "integrations" }};
+    try testing.expect(!(try resolve(a, loaded(&by_name, pms1))).ready.loose);
+
+    const team = [_]action.Step{.{ .team = "integ" }};
+    try testing.expect((try resolve(a, loaded(&team, pms1))).ready.loose);
+    const label = [_]action.Step{.{ .add_labels = &.{"misrout"} }};
+    try testing.expect((try resolve(a, loaded(&label, pms1))).ready.loose);
+    const person = [_]action.Step{.{ .assign = "lovelace" }};
+    try testing.expect((try resolve(a, loaded(&person, pms1))).ready.loose);
+    // Picked from several loose matches: still loose.
+    var in = loaded(&.{.{ .status = "In" }}, pms1);
+    in.answers = &.{"pms-prog"};
+    try testing.expect((try resolve(a, in)).ready.loose);
 }
 
 test "a group name asks among its children" {
@@ -884,8 +931,12 @@ test "remove_labels skips what isn't there; a group name removes its child" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    // A name no label has is a typo, not something to skip.
     const nope = [_]action.Step{.{ .remove_labels = &.{"Nope"} }};
-    try testing.expect((try resolve(a, loaded(&nope, pms1))).ready.nothing_to_do);
+    try testing.expectEqualStrings("no label like \"Nope\" in PMS", (try resolve(a, loaded(&nope, pms1))).fail);
+    // A real label the ticket just doesn't have is skipped.
+    const absent = [_]action.Step{.{ .remove_labels = &.{" misrouted "} }};
+    try testing.expect((try resolve(a, loaded(&absent, pms1))).ready.nothing_to_do);
 
     const group = [_]action.Step{.{ .remove_labels = &.{"Blocked"} }};
     const plan = (try resolve(a, loaded(&group, pms1))).ready;

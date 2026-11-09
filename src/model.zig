@@ -106,6 +106,20 @@ pub const Team = struct { id: []const u8, key: []const u8, name: []const u8 };
 /// What an issue carries now: its labels and its cycle.
 pub const IssueLabels = struct { labels: []const Label, cycle_id: ?[]const u8 };
 
+/// An issue as Linear has it right now, fetched when an action starts: the
+/// list it was picked from can be minutes old.
+pub const IssueNow = struct {
+    team_id: []const u8,
+    team_key: []const u8,
+    state_id: []const u8,
+    state_name: []const u8,
+    state_type: StateType,
+    /// "" when unassigned.
+    assignee_id: []const u8,
+    priority: u8,
+    current: IssueLabels,
+};
+
 /// What has happened on an issue: status changes and comments, oldest
 /// first, with each comment's replies right after it.
 pub const Activity = struct {

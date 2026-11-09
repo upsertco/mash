@@ -34,10 +34,14 @@
         //     .steps = .{ .{ .ask = .team }, .{ .add_labels = .{"Misrouted"} } },
         // },
 
+        // Mark the ticket blocked, without a summary first. A name that only
+        // partly matches (say "Blocked" for "Blocked In Progress") still
+        // shows one, so you can check it before anything is sent.
         // .{
         //     .name = "blocked",
-        //     .key = "x",
-        //     .steps = .{ .{ .status = "Blocked" }, .{ .add_labels = .{"Blocked"} } },
+        //     .key = "B",
+        //     .confirm = false,
+        //     .steps = .{ .{ .status = "Blocked" }, .{ .add_labels = .{"Blocked: Other"} } },
         // },
 
         // Assign the ticket to you, then open a cmux workspace with Claude
@@ -75,8 +79,8 @@
     // default replaces it. Write a key as "t" or "ctrl+t". ltui's own keys
     // (j k h l g G [ ] 1-9 / s p r ? q space, ctrl+c/d/u) can't be bound.
     // .keybindings = .{
+    //     .{ .key = "ctrl+b", .action = "blocked" },
     //     .{ .key = "t", .action = "triage" },
-    //     .{ .key = "e", .action = "blocked" },
     // },
 
     // Drop a default binding.

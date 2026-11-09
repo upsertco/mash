@@ -142,12 +142,18 @@ const labels_query =
     \\    pageInfo { hasNextPage endCursor }
 ++ "    " ++ label_fields ++ "\n  }\n}";
 
-const teams_query = "query { teams(first: 250) { nodes { id key name } } }";
+const teams_query = "query { teams(first: 250) { pageInfo { hasNextPage } nodes { id key name } } }";
 
-const issue_labels_query =
+/// What a run needs of the issue as it is now. An issue has far fewer
+/// than 250 labels, so one page is all of them.
+const issue_now_query =
     \\query($id: String!) {
     \\  issue(id: $id) {
-++ "    labels { " ++ label_fields ++ " }\n    cycle { id }\n  }\n}";
+    \\    team { id key }
+    \\    state { id name type }
+    \\    assignee { id }
+    \\    priority
+++ "\n    labels(first: 250) { " ++ label_fields ++ " }\n    cycle { id }\n  }\n}";
 
 const apply_mutation =
     \\mutation($id: String!, $input: IssueUpdateInput!) {
@@ -436,6 +442,32 @@ fn labelsOf(arena: std.mem.Allocator, nodes: []const LabelNode) ![]model.Label {
 pub fn decodeLabels(arena: std.mem.Allocator, body: []const u8, diag: *Diagnostic) DecodeError!struct { labels: []model.Label, next: ?[]const u8 } {
     const data = try decode(struct { issueLabels: struct { pageInfo: PageInfo, nodes: []const LabelNode } }, arena, body, diag);
     return .{ .labels = try labelsOf(arena, data.issueLabels.nodes), .next = nextCursor(data.issueLabels.pageInfo) };
+}
+
+/// The issue as it is now, from `issue_now_query`.
+pub fn decodeIssueNow(arena: std.mem.Allocator, body: []const u8, diag: *Diagnostic) DecodeError!model.IssueNow {
+    const data = try decode(struct { issue: ?struct {
+        team: struct { id: []const u8, key: []const u8 },
+        state: struct { id: []const u8, name: []const u8, type: []const u8 },
+        assignee: ?struct { id: []const u8 } = null,
+        priority: f64 = 0,
+        labels: struct { nodes: []const LabelNode },
+        cycle: ?struct { id: []const u8 } = null,
+    } = null }, arena, body, diag);
+    const issue = data.issue orelse return notFound(diag);
+    return .{
+        .team_id = issue.team.id,
+        .team_key = issue.team.key,
+        .state_id = issue.state.id,
+        .state_name = issue.state.name,
+        .state_type = model.StateType.parse(issue.state.type),
+        .assignee_id = if (issue.assignee) |a| a.id else "",
+        .priority = @intFromFloat(std.math.clamp(issue.priority, 0, 4)),
+        .current = .{
+            .labels = try labelsOf(arena, issue.labels.nodes),
+            .cycle_id = if (issue.cycle) |c| c.id else null,
+        },
+    };
 }
 
 /// One more page of the workspace's people.
@@ -842,8 +874,8 @@ pub const Client = struct {
         if (!data.commentCreate.success) return refused(diag);
     }
 
-    /// A team's states and active members (team by id or key), and
-    /// everyone else in the workspace to search.
+    /// A team's states and active members (team by id: the labels filter
+    /// matches ids only), and everyone else in the workspace to search.
     pub fn teamChoices(self: *Client, arena: std.mem.Allocator, team_id: []const u8, diag: *Diagnostic) Error!model.TeamChoices {
         const first = try self.post(arena, choices_query, .{ .id = team_id, .after = @as(?[]const u8, null) }, .any_failure, diag);
         const page = try decodeChoices(arena, first, diag);
@@ -872,11 +904,16 @@ pub const Client = struct {
         return choices;
     }
 
-    /// Every team, by key.
+    /// Every team, by key. Fails rather than leave some out: a missing
+    /// team could make a name match the wrong one.
     pub fn teams(self: *Client, arena: std.mem.Allocator, diag: *Diagnostic) Error![]model.Team {
         // `struct {}{}`, not `.{}`: an empty `.{}` serializes as `[]`.
         const body = try self.post(arena, teams_query, struct {}{}, .any_failure, diag);
-        const data = try decode(struct { teams: struct { nodes: []const model.Team } }, arena, body, diag);
+        const data = try decode(struct { teams: struct { pageInfo: PageInfo, nodes: []const model.Team } }, arena, body, diag);
+        if (data.teams.pageInfo.hasNextPage) {
+            diag.message = "more than 250 teams; ltui can't list them all";
+            return error.ApiError;
+        }
         const out = try arena.dupe(model.Team, data.teams.nodes);
         std.mem.sort(model.Team, out, {}, teamBefore);
         return out;
@@ -886,18 +923,10 @@ pub const Client = struct {
         return std.mem.lessThan(u8, a.key, b.key);
     }
 
-    /// The labels and cycle an issue has now.
-    pub fn issueLabels(self: *Client, arena: std.mem.Allocator, issue_id: []const u8, diag: *Diagnostic) Error!model.IssueLabels {
-        const body = try self.post(arena, issue_labels_query, .{ .id = issue_id }, .any_failure, diag);
-        const data = try decode(struct { issue: ?struct {
-            labels: struct { nodes: []const LabelNode },
-            cycle: ?struct { id: []const u8 } = null,
-        } = null }, arena, body, diag);
-        const issue = data.issue orelse return notFound(diag);
-        return .{
-            .labels = try labelsOf(arena, issue.labels.nodes),
-            .cycle_id = if (issue.cycle) |c| c.id else null,
-        };
+    /// The issue's team, status, assignee, priority, labels and cycle now.
+    pub fn issueNow(self: *Client, arena: std.mem.Allocator, issue_id: []const u8, diag: *Diagnostic) Error!model.IssueNow {
+        const body = try self.post(arena, issue_now_query, .{ .id = issue_id }, .any_failure, diag);
+        return decodeIssueNow(arena, body, diag);
     }
 
     /// Everything to change on an issue, sent as one update. What isn't set
@@ -951,8 +980,15 @@ pub const Client = struct {
         }
     };
 
-    /// What an update left the issue as.
-    pub const Updated = struct { identifier: []const u8, url: []const u8, branch: []const u8, team: []const u8, status: []const u8 };
+    /// What an update left the issue as. Every field is "" when Linear
+    /// accepted the update but didn't say.
+    pub const Updated = struct {
+        identifier: []const u8 = "",
+        url: []const u8 = "",
+        branch: []const u8 = "",
+        team: []const u8 = "",
+        status: []const u8 = "",
+    };
 
     /// Apply `changes` in one request. Only retried when the first try
     /// never left.
@@ -969,7 +1005,8 @@ pub const Client = struct {
             } = null,
         } }, arena, body, diag);
         if (!data.issueUpdate.success) return refused(diag);
-        const issue = data.issueUpdate.issue orelse return refused(diag);
+        // Accepted, so it happened: what it left isn't known.
+        const issue = data.issueUpdate.issue orelse return .{};
         return .{
             .identifier = issue.identifier,
             .url = issue.url,
@@ -1475,6 +1512,10 @@ fn jsonEqual(a: std.json.Value, b: std.json.Value) bool {
     if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
     return switch (a) {
         .null => true,
+        .bool => |x| x == b.bool,
+        .integer => |x| x == b.integer,
+        .float => |x| x == b.float,
+        .number_string => |s| std.mem.eql(u8, s, b.number_string),
         .string => |s| std.mem.eql(u8, s, b.string),
         .array => |xs| blk: {
             if (xs.items.len != b.array.items.len) break :blk false;
@@ -1490,7 +1531,6 @@ fn jsonEqual(a: std.json.Value, b: std.json.Value) bool {
             }
             break :blk true;
         },
-        else => false,
     };
 }
 
@@ -1540,7 +1580,7 @@ test "a refused update is an error" {
 test "the teams list sends its variables as an object" {
     const io = testing.io;
     var address = std.Io.net.IpAddress{ .ip4 = .loopback(0) };
-    var fake: FakeLinear = .{ .server = try address.listen(io, .{}), .reply = "{\"data\":{\"teams\":{\"nodes\":[{\"id\":\"t1\",\"key\":\"INT\",\"name\":\"Integrations\"}]}}}" };
+    var fake: FakeLinear = .{ .server = try address.listen(io, .{}), .reply = "{\"data\":{\"teams\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[{\"id\":\"t1\",\"key\":\"INT\",\"name\":\"Integrations\"}]}}}" };
     defer fake.server.deinit(io);
     defer fake.request.deinit(testing.allocator);
 
@@ -1562,4 +1602,125 @@ test "the teams list sends its variables as an object" {
     // Linear refuses `"variables":[]`; it must be an object.
     const sent = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), fake.request.items, .{});
     try testing.expect(sent.object.get("variables").? == .object);
+}
+
+test "the teams list fails rather than leave teams out" {
+    const io = testing.io;
+    var address = std.Io.net.IpAddress{ .ip4 = .loopback(0) };
+    var fake: FakeLinear = .{ .server = try address.listen(io, .{}), .reply = "{\"data\":{\"teams\":{\"pageInfo\":{\"hasNextPage\":true},\"nodes\":[{\"id\":\"t1\",\"key\":\"INT\",\"name\":\"Integrations\"}]}}}" };
+    defer fake.server.deinit(io);
+    defer fake.request.deinit(testing.allocator);
+
+    var client = Client.init(testing.allocator, io, "");
+    defer client.deinit();
+    client.url = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}/graphql", .{fake.server.socket.address.getPort()});
+    defer testing.allocator.free(client.url);
+
+    const thread = try std.Thread.spawn(.{}, FakeLinear.serve, .{&fake});
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const result = client.teams(arena.allocator(), &diag);
+    thread.join();
+    try testing.expectError(error.ApiError, result);
+    try testing.expectEqualStrings("more than 250 teams; ltui can't list them all", diag.message);
+}
+
+test "apply sends every kind of change under Linear's names" {
+    const io = testing.io;
+    var address = std.Io.net.IpAddress{ .ip4 = .loopback(0) };
+    var fake: FakeLinear = .{ .server = try address.listen(io, .{}), .reply = updated_reply };
+    defer fake.server.deinit(io);
+    defer fake.request.deinit(testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    _ = try applyAgainstFake(&fake, arena.allocator(), .{
+        .team_id = "t2",
+        .state_id = "s2",
+        .assignee = .{ .set = "u2" },
+        .priority = 1,
+        .clear_cycle = true,
+        .add_label_ids = &.{ "l1", "l2" },
+        .remove_label_ids = &.{"l3"},
+    });
+    try expectInput(arena.allocator(), fake.request.items,
+        \\{"teamId":"t2","stateId":"s2","assigneeId":"u2","priority":1,"cycleId":null,
+        \\ "addedLabelIds":["l1","l2"],"removedLabelIds":["l3"]}
+    );
+}
+
+test "jsonEqual compares numbers and booleans" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expect(jsonEqual(try parseJson(a, "{\"p\":1,\"b\":true,\"f\":1.5}"), try parseJson(a, "{\"f\":1.5,\"b\":true,\"p\":1}")));
+    try testing.expect(!jsonEqual(try parseJson(a, "{\"p\":1}"), try parseJson(a, "{\"p\":2}")));
+    try testing.expect(!jsonEqual(try parseJson(a, "{\"p\":1}"), try parseJson(a, "{\"p\":\"1\"}")));
+    try testing.expect(!jsonEqual(try parseJson(a, "true"), try parseJson(a, "false")));
+    try testing.expect(!jsonEqual(try parseJson(a, "1.5"), try parseJson(a, "2.5")));
+}
+
+fn parseJson(arena: std.mem.Allocator, s: []const u8) !std.json.Value {
+    return std.json.parseFromSliceLeaky(std.json.Value, arena, s, .{});
+}
+
+test "an update Linear accepts without the issue still counts" {
+    const io = testing.io;
+    var address = std.Io.net.IpAddress{ .ip4 = .loopback(0) };
+    var fake: FakeLinear = .{ .server = try address.listen(io, .{}), .reply = "{\"data\":{\"issueUpdate\":{\"success\":true,\"issue\":null}}}" };
+    defer fake.server.deinit(io);
+    defer fake.request.deinit(testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const done = try applyAgainstFake(&fake, arena.allocator(), .{ .state_id = "s1" });
+    // Applied, but what it left the issue as isn't known.
+    try testing.expectEqualStrings("", done.identifier);
+    try testing.expectEqualStrings("", done.url);
+    try testing.expectEqualStrings("", done.branch);
+    try testing.expectEqualStrings("", done.team);
+    try testing.expectEqualStrings("", done.status);
+}
+
+test "the issue as it is now decodes every field a run needs" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const now = try decodeIssueNow(arena.allocator(),
+        \\{"data":{"issue":{
+        \\ "team":{"id":"team-int","key":"INT"},
+        \\ "state":{"id":"st-1","name":"Blocked INT","type":"started"},
+        \\ "assignee":{"id":"u-ada"},
+        \\ "priority":3,
+        \\ "labels":{"nodes":[{"id":"l1","name":"Bug","isGroup":false,"team":{"id":"team-int"},"parent":null}]},
+        \\ "cycle":{"id":"cy2"}
+        \\}}}
+    , &diag);
+    try testing.expectEqualStrings("team-int", now.team_id);
+    try testing.expectEqualStrings("INT", now.team_key);
+    try testing.expectEqualStrings("st-1", now.state_id);
+    try testing.expectEqualStrings("Blocked INT", now.state_name);
+    try testing.expectEqual(model.StateType.started, now.state_type);
+    try testing.expectEqualStrings("u-ada", now.assignee_id);
+    try testing.expectEqual(@as(u8, 3), now.priority);
+    try testing.expectEqual(1, now.current.labels.len);
+    try testing.expectEqualStrings("team-int", now.current.labels[0].team_id.?);
+    try testing.expectEqualStrings("cy2", now.current.cycle_id.?);
+
+    // Unassigned, no cycle.
+    const bare = try decodeIssueNow(arena.allocator(),
+        \\{"data":{"issue":{"team":{"id":"t","key":"T"},"state":{"id":"s","name":"Todo","type":"unstarted"},
+        \\ "assignee":null,"priority":0,"labels":{"nodes":[]},"cycle":null}}}
+    , &diag);
+    try testing.expectEqualStrings("", bare.assignee_id);
+    try testing.expectEqual(null, bare.current.cycle_id);
+
+    try testing.expectError(error.NotFound, decodeIssueNow(arena.allocator(),
+        \\{"data":{"issue":null}}
+    , &diag));
+}
+
+test "the issue query asks for at most a page of labels, explicitly" {
+    try testing.expect(std.mem.indexOf(u8, issue_now_query, "labels(first: 250)") != null);
 }
