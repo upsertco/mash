@@ -874,7 +874,8 @@ pub const Client = struct {
 
     /// Every team, by key.
     pub fn teams(self: *Client, arena: std.mem.Allocator, diag: *Diagnostic) Error![]model.Team {
-        const body = try self.post(arena, teams_query, .{}, .any_failure, diag);
+        // `struct {}{}`, not `.{}`: an empty `.{}` serializes as `[]`.
+        const body = try self.post(arena, teams_query, struct {}{}, .any_failure, diag);
         const data = try decode(struct { teams: struct { nodes: []const model.Team } }, arena, body, diag);
         const out = try arena.dupe(model.Team, data.teams.nodes);
         std.mem.sort(model.Team, out, {}, teamBefore);
@@ -1534,4 +1535,31 @@ test "a refused update is an error" {
     defer arena.deinit();
 
     try testing.expectError(error.ApiError, applyAgainstFake(&fake, arena.allocator(), .{ .state_id = "s1" }));
+}
+
+test "the teams list sends its variables as an object" {
+    const io = testing.io;
+    var address = std.Io.net.IpAddress{ .ip4 = .loopback(0) };
+    var fake: FakeLinear = .{ .server = try address.listen(io, .{}), .reply = "{\"data\":{\"teams\":{\"nodes\":[{\"id\":\"t1\",\"key\":\"INT\",\"name\":\"Integrations\"}]}}}" };
+    defer fake.server.deinit(io);
+    defer fake.request.deinit(testing.allocator);
+
+    var client = Client.init(testing.allocator, io, "");
+    defer client.deinit();
+    client.url = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}/graphql", .{fake.server.socket.address.getPort()});
+    defer testing.allocator.free(client.url);
+
+    const thread = try std.Thread.spawn(.{}, FakeLinear.serve, .{&fake});
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const result = client.teams(arena.allocator(), &diag);
+    thread.join();
+    const teams = try result;
+
+    try testing.expectEqual(1, teams.len);
+    try testing.expectEqualStrings("INT", teams[0].key);
+    // Linear refuses `"variables":[]`; it must be an object.
+    const sent = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), fake.request.items, .{});
+    try testing.expect(sent.object.get("variables").? == .object);
 }
