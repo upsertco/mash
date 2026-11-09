@@ -696,7 +696,7 @@ test "an image beside a box is left alone" {
 }
 
 /// The text on one row of `screen`, for tests.
-fn rowText(arena: std.mem.Allocator, screen: *const vaxis.Screen, row: u16) ![]const u8 {
+pub fn rowText(arena: std.mem.Allocator, screen: *const vaxis.Screen, row: u16) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (0..screen.width) |col| {
         const cell = screen.readCell(@intCast(col), row).?;

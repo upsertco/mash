@@ -9,6 +9,7 @@ const config = @import("config.zig");
 const sort = @import("sort.zig");
 const columns = @import("columns.zig");
 const preview = @import("preview.zig");
+const keys = @import("keys.zig");
 const App = app_mod.App;
 const Tab = app_mod.Tab;
 const Window = vaxis.Window;
@@ -70,9 +71,7 @@ pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) []
             }
         }
         drawFooter(app, footer, frame);
-        if (app.mode == .help) drawHelp(app, win);
-        if (app.mode == .pick) drawPicker(app, win, frame);
-        if (app.mode == .confirm) drawConfirm(app, win, frame);
+        drawOverlay(app, win, frame);
         return wanted;
     }
     const preview_w: u16 = if (app.show_preview and win.width >= 90) @max(36, win.width * 2 / 5) else 0;
@@ -94,20 +93,45 @@ pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) []
     }
 
     drawFooter(app, footer, frame);
-    if (app.mode == .help) drawHelp(app, win);
-    if (app.mode == .pick) drawPicker(app, win, frame);
-    if (app.mode == .confirm) drawConfirm(app, win, frame);
+    drawOverlay(app, win, frame);
     return wanted;
+}
+
+/// The box for the current mode, over everything else.
+fn drawOverlay(app: *App, win: Window, frame: Frame) void {
+    switch (app.mode) {
+        .help => drawHelp(app, win, frame),
+        .pick => drawPicker(app, win, frame),
+        .confirm => drawConfirm(app, win, frame),
+        .menu => drawMenu(app, win, frame),
+        .summary => drawSummary(app, win, frame),
+        else => {},
+    }
 }
 
 /// The comment you wrote, in a box, while the footer asks whether to post
 /// it, edit it again, or keep it as a draft.
 fn drawConfirm(app: *App, win: Window, frame: Frame) void {
     const c = app.compose orelse return;
-    const segs = frame.arena.dupe(vaxis.Segment, &.{.{ .text = app.confirmText() }}) catch return;
+    const title = frame.fmt(" {s} on {s} ", .{ if (c.parent_id != null) "Reply" else "Comment", c.note.identifier });
+    drawParagraph(win, frame, title, app.confirmText());
+}
+
+/// What an action is about to change on one ticket, in a box, while the
+/// footer asks whether to apply it.
+fn drawSummary(app: *App, win: Window, frame: Frame) void {
+    const run = app.run orelse return;
+    const plan = run.plan orelse return;
+    const joined = std.mem.join(frame.arena, " · ", plan.summary) catch return;
+    drawParagraph(win, frame, " Apply? ", frame.fmt("{s}: {s}", .{ run.ticket.identifier, joined }));
+}
+
+/// A wrapped paragraph in a titled box in the middle of the window.
+fn drawParagraph(win: Window, frame: Frame, title: []const u8, text: []const u8) void {
+    const segs = frame.arena.dupe(vaxis.Segment, &.{.{ .text = text }}) catch return;
     const width: u16 = @min(win.width -| 4, 84);
     const text_w = width -| 4;
-    // As tall as the comment, up to what fits.
+    // As tall as the text, up to what fits.
     var measure = win.child(.{ .width = text_w });
     measure.height = std.math.maxInt(u16) / 2;
     const res = measure.print(segs, .{ .wrap = .word, .commit = false });
@@ -123,7 +147,6 @@ fn drawConfirm(app: *App, win: Window, frame: Frame) void {
     preview.cutImages(outer);
     const box = outer.child(.{ .border = .{ .where = .all, .style = .{ .fg = accent } } });
     box.fill(.{ .style = .{} });
-    const title = frame.fmt(" {s} on {s} ", .{ if (c.parent_id != null) "Reply" else "Comment", c.note.identifier });
     _ = outer.printSegment(.{ .text = title, .style = .{ .fg = accent, .bold = true } }, .{ .col_offset = 2, .wrap = .none });
 
     const body = box.child(.{ .x_off = 1, .width = text_w, .height = text_h });
@@ -131,6 +154,69 @@ fn drawConfirm(app: *App, win: Window, frame: Frame) void {
     // Too long to show it all: say how much is cut, on the bottom border.
     if (rows > text_h)
         _ = outer.printSegment(.{ .text = frame.fmt(" {d} more lines ", .{rows - text_h}), .style = dim }, .{ .row_offset = outer.height -| 1, .col_offset = 2, .wrap = .none });
+}
+
+/// The actions menu: built-ins, a divider, then the config's actions, each
+/// with its key. The cursor row is highlighted.
+fn drawMenu(app: *App, win: Window, frame: Frame) void {
+    const ticket = if (app.activeTab()) |t| (if (t.selected()) |i| i.identifier else "") else "";
+    const entries = app_mod.menuEntries(frame.arena, app.cfg) catch return;
+    var builtins: usize = 0;
+    for (entries) |e| {
+        if (e.builtin) builtins += 1;
+    }
+    const divider = builtins > 0 and builtins < entries.len;
+    const total: usize = entries.len + @intFromBool(divider);
+
+    var name_w: usize = 0;
+    var desc_w: usize = 0;
+    for (entries) |e| {
+        name_w = @max(name_w, std.unicode.utf8CountCodepoints(e.name) catch e.name.len);
+        desc_w = @max(desc_w, std.unicode.utf8CountCodepoints(e.description) catch e.description.len);
+    }
+    const want: usize = 5 + name_w + 2 + @max(desc_w, 1) + 2;
+    const width: u16 = @intCast(@min(win.width -| 4, std.math.clamp(want, 36, 72)));
+    const rows: u16 = @intCast(@min(win.height -| 4, total));
+    const height: u16 = rows + 2;
+    const outer = win.child(.{
+        .x_off = @intCast((win.width - width) / 2),
+        .y_off = @intCast((win.height -| height) / 2),
+        .width = width,
+        .height = height,
+    });
+    preview.cutImages(outer);
+    const box = outer.child(.{ .border = .{ .where = .all, .style = .{ .fg = accent } } });
+    box.fill(.{ .style = .{} });
+    const title = if (ticket.len > 0) frame.fmt(" Actions · {s} ", .{ticket}) else " Actions ";
+    _ = outer.printSegment(.{ .text = title, .style = .{ .fg = accent, .bold = true } }, .{ .col_offset = 2, .wrap = .none });
+
+    // Scroll just enough to keep the cursor in view.
+    const cursor_row = app.menu_choice + @intFromBool(divider and app.menu_choice >= builtins);
+    const first = (cursor_row + 1) -| box.height;
+    var r: usize = first;
+    while (r < total and r - first < box.height) : (r += 1) {
+        const line = box.child(.{ .y_off = @intCast(r - first), .height = 1 });
+        if (divider and r == builtins) {
+            _ = line.printSegment(.{ .text = "───────", .style = dim }, .{ .col_offset = 2, .wrap = .none });
+            continue;
+        }
+        const i = if (divider and r > builtins) r - 1 else r;
+        const e = entries[i];
+        const on = i == app.menu_choice;
+        const bg: vaxis.Color = if (on) sel_bg else .default;
+        if (on) {
+            line.fill(.{ .style = .{ .bg = bg } });
+            _ = line.printSegment(.{ .text = "▌", .style = .{ .fg = accent, .bg = bg } }, .{ .col_offset = 0, .wrap = .none });
+        }
+        _ = line.printSegment(.{ .text = frame.fmt("{c}", .{e.key}), .style = .{ .fg = accent, .bg = bg, .bold = true } }, .{ .col_offset = 2, .wrap = .none });
+        if (e.builtin) {
+            _ = line.printSegment(.{ .text = frame.fmt("{s}…", .{e.name}), .style = .{ .bg = bg, .bold = on } }, .{ .col_offset = 5, .wrap = .none });
+            continue;
+        }
+        _ = line.printSegment(.{ .text = e.name, .style = .{ .bg = bg, .bold = on } }, .{ .col_offset = 5, .wrap = .none });
+        const desc_col: u16 = @intCast(5 + name_w + 2);
+        _ = line.printSegment(.{ .text = e.description, .style = .{ .fg = dim.fg, .bg = bg } }, .{ .col_offset = desc_col, .wrap = .none });
+    }
 }
 
 const picker_rows = 6;
@@ -497,6 +583,17 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
         hint(win, &col, frame, "esc", "keep as draft", key_style);
         return;
     }
+    if (app.mode == .menu) {
+        hint(win, &col, frame, "↑/↓", "move", key_style);
+        hint(win, &col, frame, "enter", "run", key_style);
+        hint(win, &col, frame, "esc", "close", key_style);
+        return;
+    }
+    if (app.mode == .summary) {
+        hint(win, &col, frame, "enter", "apply", key_style);
+        hint(win, &col, frame, "esc", "cancel", key_style);
+        return;
+    }
     if (app.mode == .react) {
         hint(win, &col, frame, "1-9", "react (yours again: take back)", key_style);
         hint(win, &col, frame, "←/→ enter", "pick", key_style);
@@ -516,28 +613,20 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
         },
         .none => {},
     }
-    for (app.cfg.actions) |a| hint(win, &col, frame, a.key, a.name, key_style);
     if (app.fullscreen) {
         hint(win, &col, frame, "esc", "back to list", key_style);
         hint(win, &col, frame, "j/k", "scroll", key_style);
-        hint(win, &col, frame, "c", "comment", key_style);
-        hint(win, &col, frame, "R", "reply", key_style);
-        hint(win, &col, frame, "e", "react", key_style);
-        hint(win, &col, frame, "a", "assign", key_style);
-        hint(win, &col, frame, "S", "status", key_style);
+        hint(win, &col, frame, "space", "actions", key_style);
         hint(win, &col, frame, "r", if (loadingActive(app)) "refreshing…" else "refresh", key_style);
         hint(win, &col, frame, "?", "help", key_style);
         return;
     }
-    hint(win, &col, frame, "a", "assign", key_style);
-    hint(win, &col, frame, "S", "status", key_style);
     hint(win, &col, frame, "/", "filter", key_style);
     hint(win, &col, frame, "s", "sort", key_style);
     hint(win, &col, frame, "r", if (loadingActive(app)) "refreshing…" else "refresh", key_style);
     hint(win, &col, frame, "p", "preview", key_style);
     hint(win, &col, frame, "enter", "full screen", key_style);
-    hint(win, &col, frame, "c", "comment", key_style);
-    if (app.preview_area != null) hint(win, &col, frame, "e", "react", key_style);
+    hint(win, &col, frame, "space", "actions", key_style);
     hint(win, &col, frame, "?", "help", key_style);
 }
 
@@ -545,7 +634,7 @@ fn loadingActive(app: *App) bool {
     return if (app.activeTab()) |t| t.state == .loading else false;
 }
 
-fn drawHelp(app: *App, win: Window) void {
+fn drawHelp(app: *App, win: Window, frame: Frame) void {
     const core = [_][2][]const u8{
         .{ "j/k ↑/↓", "move" },
         .{ "pgdn/pgup", "page the list down / up" },
@@ -558,11 +647,8 @@ fn drawHelp(app: *App, win: Window) void {
         .{ "s", "next sort: Linear, SLA, milestone, priority, updated" },
         .{ "p", "toggle preview" },
         .{ "enter", "full-screen preview (j/k scroll, esc back)" },
-        .{ "e", "react to a comment (j/k pick it, 1-9 emoji)" },
-        .{ "c", "comment (opens your editor)" },
-        .{ "R", "reply to a comment (j/k pick it)" },
-        .{ "a", "assign (starts on you; type to narrow)" },
-        .{ "S", "change status (type to narrow)" },
+        .{ "space", "actions menu (an action's key, or enter)" },
+        .{ "esc / q", "cancel an action's summary (enter applies)" },
         .{ "r", "refresh this tab" },
         .{ "?", "this help" },
         .{ "q / ctrl-c", "quit" },
@@ -571,7 +657,7 @@ fn drawHelp(app: *App, win: Window) void {
         preview.icons.assignee ++ " assignee   " ++ preview.icons.team ++ " team   " ++ preview.icons.project ++ " project   " ++ preview.icons.milestone ++ " milestone",
         preview.icons.cycle ++ " cycle   " ++ preview.icons.sla ++ " SLA   " ++ preview.icons.branch ++ " branch   " ++ preview.icons.high ++ " priority",
     };
-    const height: u16 = @intCast(@min(win.height, core.len + icon_key.len + app.cfg.actions.len + 8));
+    const height: u16 = @intCast(@min(win.height, core.len + icon_key.len + app.cfg.bindings.len + 8));
     const width: u16 = @min(win.width, 64);
     const outer = win.child(.{
         .x_off = @intCast((win.width - width) / 2),
@@ -597,10 +683,11 @@ fn drawHelp(app: *App, win: Window) void {
         row += 1;
     }
     row += 1;
-    _ = box.printSegment(.{ .text = " Actions", .style = .{ .bold = true } }, .{ .row_offset = row });
+    _ = box.printSegment(.{ .text = " Keybindings", .style = .{ .bold = true } }, .{ .row_offset = row });
     row += 1;
-    for (app.cfg.actions) |a| {
-        helpRow(box, row, a.key, a.name);
+    for (app.cfg.bindings) |b| {
+        const buf = frame.arena.alloc(u8, 16) catch return;
+        helpRow(box, row, keys.format(buf, b.key), frame.fmt("→ {s}", .{b.action}));
         row += 1;
     }
 }
@@ -610,4 +697,65 @@ fn drawHelp(app: *App, win: Window) void {
 fn helpRow(box: Window, row: u16, key: []const u8, desc: []const u8) void {
     _ = box.printSegment(.{ .text = key, .style = .{ .fg = accent } }, .{ .row_offset = row, .col_offset = 2, .wrap = .none });
     _ = box.printSegment(.{ .text = desc }, .{ .row_offset = row, .col_offset = 16, .wrap = .none });
+}
+
+const test_config =
+    \\.{
+    \\    .actions = .{
+    \\        .{ .name = "misrouted", .key = "m", .steps = .{ .{ .ask = .team }, .{ .add_labels = .{"Misrouted"} } } },
+    \\    },
+    \\}
+;
+
+/// An app that can only be drawn: nothing it points at is ever used.
+fn testApp(arena: *std.heap.ArenaAllocator) !App {
+    const cfg = (try config.parse(arena.allocator(), std.testing.allocator, test_config, "config.zon")).ok;
+    return App.init(std.testing.allocator, arena.allocator(), std.testing.io, undefined, undefined, undefined, cfg);
+}
+
+fn testWindow(screen: *vaxis.Screen) Window {
+    return .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = screen };
+}
+
+fn anyRowHas(arena: std.mem.Allocator, screen: *const vaxis.Screen, needle: []const u8) !bool {
+    for (0..screen.height) |row| {
+        if (std.mem.indexOf(u8, try preview.rowText(arena, screen, @intCast(row)), needle) != null) return true;
+    }
+    return false;
+}
+
+test "menu shows each entry's key, name and description" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var app = try testApp(&arena);
+    defer app.input.deinit();
+    app.mode = .menu;
+    var screen = try vaxis.Screen.init(std.testing.allocator, .{ .rows = 24, .cols = 60, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(std.testing.allocator);
+
+    drawMenu(&app, testWindow(&screen), .{ .arena = arena.allocator(), .now = 0 });
+    const a = arena.allocator();
+    try std.testing.expect(try anyRowHas(a, &screen, "a  assign…"));
+    try std.testing.expect(try anyRowHas(a, &screen, "m  misrouted"));
+    try std.testing.expect(try anyRowHas(a, &screen, "team…, + Misrouted"));
+    try std.testing.expect(try anyRowHas(a, &screen, "o  open"));
+    try std.testing.expect(try anyRowHas(a, &screen, "open {{url}}"));
+    try std.testing.expect(try anyRowHas(a, &screen, "───"));
+}
+
+test "summary box shows the plan" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var app = try testApp(&arena);
+    defer app.input.deinit();
+    var run: app_mod.Run = undefined;
+    run.ticket.identifier = "PMS-1";
+    run.plan = .{ .changes = .{}, .summary = &.{ "team → INT", "+ label Misrouted" }, .runs = &.{}, .nothing_to_do = false };
+    app.run = &run;
+    app.mode = .summary;
+    var screen = try vaxis.Screen.init(std.testing.allocator, .{ .rows = 24, .cols = 60, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(std.testing.allocator);
+
+    drawSummary(&app, testWindow(&screen), .{ .arena = arena.allocator(), .now = 0 });
+    try std.testing.expect(try anyRowHas(arena.allocator(), &screen, "PMS-1: team → INT · + label Misrouted"));
 }
