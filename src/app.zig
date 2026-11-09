@@ -20,6 +20,7 @@ const emoji = @import("emoji.zig");
 const picker = @import("picker.zig");
 const draft = @import("draft.zig");
 const columns = @import("columns.zig");
+const resolve = @import("resolve.zig");
 
 pub const Event = union(enum) {
     key_press: vaxis.Key,
@@ -40,6 +41,85 @@ pub const Event = union(enum) {
     choices_done: *ChoicesResult,
     updated: *UpdateJob,
     commented: *CommentJob,
+    /// A run's issue labels and cycle, fetched before resolving its steps.
+    labels_done: *LabelsResult,
+    teams_done: *TeamsResult,
+    /// A run is back from Linear and its commands; `Run.outcome` says how
+    /// it went.
+    action_applied: *Run,
+};
+
+/// An action with Linear steps, from the moment it starts until its result
+/// is reported. It owns copies of everything it uses (in `arena`): a
+/// refresh can free the tab's data at any point. Heap-allocated so the
+/// arena stays put. The main thread owns it in `App.run`; once applying,
+/// the background task does, until it comes back as `Event.action_applied`.
+pub const Run = struct {
+    arena: std.heap.ArenaAllocator,
+    /// Tells this run's fetches from those of a run that was dropped.
+    id: u32 = 0,
+    /// A copy, with a legacy `.command` turned into its `.run` step.
+    action: action.Action,
+    ticket: resolve.Ticket,
+    uuid: []const u8,
+    /// The issue as it was when the run started, for `.run` templates.
+    issue: model.Issue,
+    /// Per step: the id picked when it asked; null until then.
+    answers: []?[]const u8,
+    plan: ?resolve.Plan = null,
+    /// The issue's labels and cycle, once fetched.
+    current: ?model.IssueLabels = null,
+    /// What it waits for before it can go on, if anything.
+    waiting: ?Wait = null,
+    /// The step the open picker answers.
+    asking: usize = 0,
+    /// The environment for its commands, made when it's applied.
+    env: ?std.process.Environ.Map = null,
+    /// Filled in by the background task.
+    outcome: Outcome = .{},
+
+    pub const Wait = union(enum) { labels, teams, team: []const u8 };
+
+    pub const Outcome = struct {
+        /// The update went to Linear and was accepted.
+        updated: bool = false,
+        /// Why the update failed; then no command ran.
+        update_failed: ?[]const u8 = null,
+        /// Why a command failed; the ones after it didn't run.
+        run_failed: ?[]const u8 = null,
+        /// The identifier after the update (a team move changes it).
+        identifier: []const u8 = "",
+    };
+
+    fn destroy(self: *Run, gpa: std.mem.Allocator) void {
+        self.arena.deinit();
+        gpa.destroy(self);
+    }
+};
+
+/// An issue's labels and cycle as fetched for run `run_id` (or why not).
+pub const LabelsResult = struct {
+    arena: std.heap.ArenaAllocator,
+    run_id: u32,
+    /// The issue's uuid, in `arena`.
+    uuid: []const u8,
+    outcome: union(enum) { ready: model.IssueLabels, failed: []const u8 },
+
+    fn destroy(self: *LabelsResult, gpa: std.mem.Allocator) void {
+        self.arena.deinit();
+        gpa.destroy(self);
+    }
+};
+
+/// The workspace's teams as fetched (or why not).
+pub const TeamsResult = struct {
+    arena: std.heap.ArenaAllocator,
+    outcome: union(enum) { ready: []model.Team, failed: []const u8 },
+
+    fn destroy(self: *TeamsResult, gpa: std.mem.Allocator) void {
+        self.arena.deinit();
+        gpa.destroy(self);
+    }
 };
 
 /// A team's states and people as fetched (or why they couldn't be).
@@ -73,6 +153,12 @@ pub const Pick = struct {
     choice: usize = 0,
     /// Put the cursor on its starting option once the choices are in.
     placed: bool = false,
+    /// A run's question: these options (in the run's arena) instead of
+    /// the team's choices, and picking one answers it.
+    fixed: ?[]const picker.Option = null,
+    for_run: bool = false,
+    /// The question, for a run's picker (in the run's arena).
+    title: []const u8 = "",
 
     fn destroy(self: Pick, gpa: std.mem.Allocator) void {
         gpa.free(self.uuid);
@@ -231,6 +317,28 @@ pub const FetchResult = struct {
     }
 };
 
+/// One row of the action menu.
+pub const MenuEntry = struct { key: u8, name: []const u8, description: []const u8, builtin: bool };
+
+/// The action menu: the built-in actions, then config's in config order,
+/// each described by its steps.
+pub fn menuEntries(arena: std.mem.Allocator, cfg: config.Config) ![]MenuEntry {
+    const n = config.builtin_actions.len;
+    const out = try arena.alloc(MenuEntry, n + cfg.actions.len);
+    for (config.builtin_actions, out[0..n]) |b, *e| e.* = .{ .key = b.key, .name = b.name, .description = "", .builtin = true };
+    for (cfg.actions, out[n..]) |a, *e| {
+        var buf: [1]action.Step = undefined;
+        e.* = .{ .key = a.key[0], .name = a.name, .description = try action.describe(arena, a.allSteps(&buf)), .builtin = false };
+    }
+    return out;
+}
+
+/// The action a global keybinding runs for `key`, if any.
+pub fn boundAction(cfg: config.Config, key: vaxis.Key) ?[]const u8 {
+    for (cfg.bindings) |b| if (b.key.matches(key)) return b.action;
+    return null;
+}
+
 pub const ActionResult = struct {
     name: []const u8,
     ok: bool,
@@ -388,7 +496,7 @@ pub const App = struct {
     group: std.Io.Group = .init,
     tabs: std.ArrayList(Tab) = .empty,
     active: usize = 0,
-    mode: enum { normal, filter, help, react, pick, reply, confirm } = .normal,
+    mode: enum { normal, filter, help, react, pick, reply, confirm, menu, summary } = .normal,
     input: vaxis.widgets.TextInput,
     /// Starts from config's `show_preview`; `p` toggles it.
     show_preview: bool = false,
@@ -454,6 +562,19 @@ pub const App = struct {
     editor_wanted: bool = false,
     /// A comment is on its way to Linear.
     commenting: bool = false,
+
+    /// The action menu's highlighted row (`mode == .menu`).
+    menu_choice: usize = 0,
+    /// The action being worked out: loading, asking, or showing its summary
+    /// (`mode == .summary`). Null once it's applying: the task has it then.
+    run: ?*Run = null,
+    /// Bumped for every run; see `Run.id`.
+    run_id: u32 = 0,
+    /// A run is on its way to Linear or running its commands. One at a time.
+    applying: bool = false,
+    /// The workspace's teams, once fetched (only a ready result is kept).
+    all_teams: ?*TeamsResult = null,
+    teams_loading: bool = false,
 
     /// Images by URL (keys are gpa-owned).
     images: preview.ImageCache = .empty,
@@ -532,6 +653,8 @@ pub const App = struct {
         }
         self.activity.deinit(self.gpa);
         if (self.pick) |p| p.destroy(self.gpa);
+        if (self.run) |r| r.destroy(self.gpa);
+        if (self.all_teams) |t| t.destroy(self.gpa);
         if (self.compose) |c| c.destroy(self.gpa);
         var drafts = self.drafts.iterator();
         while (drafts.next()) |e| {
@@ -570,6 +693,9 @@ pub const App = struct {
             .choices_done => |r| r.destroy(self.gpa),
             .updated => |r| r.destroy(self.gpa),
             .commented => |r| r.destroy(self.gpa),
+            .labels_done => |r| r.destroy(self.gpa),
+            .teams_done => |r| r.destroy(self.gpa),
+            .action_applied => |r| r.destroy(self.gpa),
             else => {},
         }
     }
@@ -848,6 +974,15 @@ pub const App = struct {
     /// The open picker's options, narrowed by what's typed. Allocated in `arena`.
     pub fn pickView(self: *App, arena: std.mem.Allocator) PickView {
         const p = self.pick orelse return .loading;
+        if (p.fixed) |fixed| {
+            const query = std.mem.trim(u8, self.inputText(arena) catch return .loading, " ");
+            var kept: std.ArrayList(picker.Option) = .empty;
+            for (fixed) |o| {
+                if (query.len == 0 or filter.containsIgnoreCase(o.label, query) or filter.containsIgnoreCase(o.detail, query))
+                    kept.append(arena, o) catch return .loading;
+            }
+            return .{ .ready = .{ .options = kept.items, .total = fixed.len } };
+        }
         const slot = self.choices.get(p.team_id) orelse return .loading;
         const r = slot.result orelse return .loading;
         const choices = switch (r.outcome) {
@@ -891,9 +1026,11 @@ pub const App = struct {
         };
 
         if (key.matches(Key.escape, .{})) {
-            self.closePick();
+            // Esc in a run's picker cancels the whole action.
+            if (p.for_run) self.cancelRun() else self.closePick();
         } else if (key.matches(Key.enter, .{})) {
-            if (p.choice < opts.len) try self.sendUpdate(opts[p.choice]);
+            if (p.choice >= opts.len) return;
+            if (p.for_run) try self.answer(opts[p.choice]) else try self.sendUpdate(opts[p.choice]);
         } else if (key.matches(Key.down, .{}) or key.matches('n', .{ .ctrl = true }) or key.matches(Key.tab, .{})) {
             if (p.choice + 1 < opts.len) p.choice += 1;
         } else if (key.matches(Key.up, .{}) or key.matches('p', .{ .ctrl = true }) or key.matches(Key.tab, .{ .shift = true })) {
@@ -948,6 +1085,20 @@ pub const App = struct {
         if (slot.result) |old| old.destroy(self.gpa);
         slot.result = res;
         self.placePick();
+        // A run waiting on this team goes on, or stops if it can't.
+        const run = self.run orelse return;
+        const w = run.waiting orelse return;
+        if (w != .team or !std.mem.eql(u8, w.team, res.team_id)) return;
+        switch (res.outcome) {
+            .ready => self.advance(),
+            .failed => |msg| self.failRun("couldn't load the team's statuses and labels: {s}", .{msg}),
+        }
+    }
+
+    /// Whether a team's choices are on their way.
+    fn choicesLoading(self: *App, team_id: []const u8) bool {
+        const slot = self.choices.get(team_id) orelse return false;
+        return slot.loading;
     }
 
     /// Send the picked option to Linear and close the picker.
@@ -1015,6 +1166,405 @@ pub const App = struct {
         // waiting on one already running) makes sure it starts after the change.
         if (self.activeTab() != null) self.reload(self.active);
         self.restartRefreshTimer();
+    }
+
+    // ------------------------------------------------------------ actions
+    //
+    // A run goes: fetch the issue's labels → resolve its steps, loading
+    // teams and team data as asked and opening a picker for each question
+    // → the summary (unless the action doesn't confirm) → one update to
+    // Linear in the background → its commands, filled in from the issue as
+    // it is after the update → the footer says how it went.
+
+    /// Space: open the action menu on the selected issue.
+    fn openMenu(self: *App) void {
+        const tab = self.activeTab() orelse return;
+        if (tab.selected() == null) return self.setStatus(.err, "no issue selected", .{});
+        self.menu_choice = 0;
+        self.mode = .menu;
+    }
+
+    fn onMenuKey(self: *App, key: vaxis.Key) !void {
+        const Key = vaxis.Key;
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        // Names point into config, so they outlive `arena`.
+        const entries = try menuEntries(arena.allocator(), self.cfg);
+        if (key.matches(Key.escape, .{}) or key.matches(Key.space, .{})) {
+            self.mode = .normal;
+        } else if (key.matches(Key.down, .{}) or key.matches('n', .{ .ctrl = true })) {
+            if (self.menu_choice + 1 < entries.len) self.menu_choice += 1;
+        } else if (key.matches(Key.up, .{}) or key.matches('p', .{ .ctrl = true })) {
+            self.menu_choice -|= 1;
+        } else if (key.matches(Key.enter, .{})) {
+            if (self.menu_choice >= entries.len) return;
+            self.mode = .normal;
+            try self.startAction(entries[self.menu_choice].name);
+        } else for (entries) |e| {
+            // j and k are menu keys here, not movement.
+            if (!key.matches(e.key, .{})) continue;
+            self.mode = .normal;
+            return self.startAction(e.name);
+        }
+    }
+
+    /// Run the action named `name` on the selected issue, from the menu or
+    /// a keybinding.
+    fn startAction(self: *App, name: []const u8) !void {
+        // A run still waiting for data gives way to what you asked for now.
+        self.dropRun();
+        if (std.mem.eql(u8, name, "assign")) return self.startPick(.assignee);
+        if (std.mem.eql(u8, name, "status")) return self.startPick(.status);
+        if (std.mem.eql(u8, name, "comment")) return self.startComment();
+        if (std.mem.eql(u8, name, "reply")) return self.startReply();
+        if (std.mem.eql(u8, name, "react")) return self.startReact();
+        for (self.cfg.actions) |a| if (std.mem.eql(u8, a.name, name)) {
+            // Only commands, and nothing to confirm: just run them.
+            if (!a.hasLinearStep() and !a.confirms()) return self.runCommands(a);
+            return self.beginRun(a);
+        };
+        self.setStatus(.err, "no action named \"{s}\"", .{name});
+    }
+
+    /// Start a run of `a` on the selected issue: copy what it needs, then
+    /// fetch the issue's labels (when a step changes Linear) and go on.
+    fn beginRun(self: *App, a: action.Action) !void {
+        if (self.applying) return self.setStatus(.info, "still applying the last action", .{});
+        const tab = self.activeTab() orelse return;
+        const issue = tab.selected() orelse return self.setStatus(.err, "no issue selected", .{});
+        const changes_linear = a.hasLinearStep();
+        if (changes_linear and issue.team_id.len == 0)
+            return self.setStatus(.err, "refresh first (r): this list is from before ltui knew teams", .{});
+
+        const run = try self.gpa.create(Run);
+        run.* = .{ .arena = .init(self.gpa), .action = undefined, .ticket = undefined, .uuid = "", .issue = undefined, .answers = &.{} };
+        errdefer run.destroy(self.gpa);
+        const ra = run.arena.allocator();
+        run.action = try copyAction(ra, a);
+        run.issue = try copyIssue(ra, issue);
+        run.uuid = run.issue.uuid;
+        run.ticket = ticketOf(run.issue);
+        run.answers = try ra.alloc(?[]const u8, run.action.steps.len);
+        @memset(run.answers, null);
+        self.run_id +%= 1;
+        run.id = self.run_id;
+        if (changes_linear) {
+            try self.loadIssueLabels(run);
+            run.waiting = .labels;
+        } else {
+            // Only commands: no step looks at the labels.
+            run.current = .{ .labels = &.{}, .cycle_id = null };
+            run.ticket.current = run.current.?;
+        }
+        self.dropRun(); // one run at a time (startAction has already dropped it)
+        self.run = run;
+        if (changes_linear) self.setStatus(.info, "{s}: loading…", .{a.name}) else self.advance();
+    }
+
+    fn loadIssueLabels(self: *App, run: *Run) !void {
+        const res = try self.gpa.create(LabelsResult);
+        res.* = .{ .arena = .init(self.gpa), .run_id = run.id, .uuid = "", .outcome = .{ .failed = "" } };
+        errdefer res.destroy(self.gpa);
+        res.uuid = try res.arena.allocator().dupe(u8, run.uuid);
+        try self.group.concurrent(self.io, labelsTask, .{ self, res });
+    }
+
+    fn labelsTask(self: *App, res: *LabelsResult) void {
+        var diag: linear.Diagnostic = .{};
+        res.outcome = if (self.client.issueLabels(res.arena.allocator(), res.uuid, &diag)) |l|
+            .{ .ready = l }
+        else |err|
+            .{ .failed = failMessage(diag, err) };
+        self.loop.postEvent(.{ .labels_done = res }) catch res.destroy(self.gpa);
+    }
+
+    fn onLabelsDone(self: *App, res: *LabelsResult) void {
+        defer res.destroy(self.gpa);
+        const run = self.run orelse return;
+        if (run.id != res.run_id) return; // for a run that was dropped
+        switch (res.outcome) {
+            .failed => |msg| self.failRun("couldn't load {s}'s labels: {s}", .{ run.ticket.identifier, msg }),
+            .ready => |l| {
+                const copy = copyIssueLabels(run.arena.allocator(), l) catch return self.failRun("out of memory", .{});
+                run.current = copy;
+                run.ticket.current = copy;
+                self.advance();
+            },
+        }
+    }
+
+    /// Fetch the list of teams, unless it's on its way.
+    fn loadTeams(self: *App) !void {
+        if (self.teams_loading) return;
+        const res = try self.gpa.create(TeamsResult);
+        res.* = .{ .arena = .init(self.gpa), .outcome = .{ .failed = "" } };
+        errdefer res.destroy(self.gpa);
+        try self.group.concurrent(self.io, teamsTask, .{ self, res });
+        self.teams_loading = true;
+    }
+
+    fn teamsTask(self: *App, res: *TeamsResult) void {
+        var diag: linear.Diagnostic = .{};
+        res.outcome = if (self.client.teams(res.arena.allocator(), &diag)) |t|
+            .{ .ready = t }
+        else |err|
+            .{ .failed = failMessage(diag, err) };
+        self.loop.postEvent(.{ .teams_done = res }) catch res.destroy(self.gpa);
+    }
+
+    fn onTeamsDone(self: *App, res: *TeamsResult) void {
+        self.teams_loading = false;
+        const waiting = if (self.run) |r| (if (r.waiting) |w| w == .teams else false) else false;
+        switch (res.outcome) {
+            .failed => |msg| {
+                // Not kept: the next run asks again.
+                defer res.destroy(self.gpa);
+                if (waiting) self.failRun("couldn't load teams: {s}", .{msg});
+            },
+            .ready => {
+                if (self.all_teams) |old| old.destroy(self.gpa);
+                self.all_teams = res;
+                if (waiting) self.advance();
+            },
+        }
+    }
+
+    fn teamList(self: *App) ?[]const model.Team {
+        const t = self.all_teams orelse return null;
+        return switch (t.outcome) {
+            .ready => |list| list,
+            .failed => null,
+        };
+    }
+
+    /// Work out the run as far as the data allows, then wait, ask, stop,
+    /// or show the summary. Called again whenever something it waits for
+    /// arrives or a question is answered.
+    fn advance(self: *App) void {
+        self.tryAdvance() catch |err| self.failRun("{s}", .{@errorName(err)});
+    }
+
+    fn tryAdvance(self: *App) !void {
+        const run = self.run orelse return;
+        if (run.current == null) {
+            run.waiting = .labels;
+            return;
+        }
+        const ra = run.arena.allocator();
+        var scratch: std.heap.ArenaAllocator = .init(self.gpa);
+        defer scratch.deinit();
+        var data: std.ArrayList(resolve.TeamData) = .empty;
+        var it = self.choices.iterator();
+        while (it.next()) |e| if (e.value_ptr.result) |r| if (r.outcome == .ready) {
+            try data.append(scratch.allocator(), .{ .team_id = e.key_ptr.*, .choices = r.outcome.ready });
+        };
+        // What resolve returns can point into the team data above, which
+        // isn't the run's; everything kept is copied into the run's arena.
+        const result = try resolve.resolve(ra, .{
+            .steps = run.action.steps,
+            .ticket = run.ticket,
+            .teams = self.teamList(),
+            .team_data = data.items,
+            .answers = run.answers,
+        });
+        run.waiting = null;
+        switch (result) {
+            .need_teams => {
+                run.waiting = .teams;
+                self.loadTeams() catch return self.failRun("couldn't start loading teams", .{});
+                self.setStatus(.info, "{s}: loading…", .{run.action.name});
+            },
+            .need_team => |id| {
+                const team = try ra.dupe(u8, id);
+                run.waiting = .{ .team = team };
+                self.loadChoices(team);
+                if (!self.choicesLoading(team)) return self.failRun("couldn't start loading the team's statuses and labels", .{});
+                self.setStatus(.info, "{s}: loading…", .{run.action.name});
+            },
+            .ask => |q| try self.askRun(run, q),
+            .fail => |msg| self.failRun("{s}", .{msg}),
+            .ready => |plan| {
+                run.plan = try copyPlan(ra, plan);
+                if (plan.nothing_to_do) {
+                    self.setStatus(.info, "{s}: nothing to change", .{run.ticket.identifier});
+                    return self.dropRun();
+                }
+                if (!run.action.confirms()) return self.apply();
+                if (self.status.kind == .info) self.status.kind = .none; // done loading
+                self.mode = .summary;
+            },
+        }
+    }
+
+    /// Open the picker on a run's question.
+    fn askRun(self: *App, run: *Run, q: resolve.Ask) !void {
+        const ra = run.arena.allocator();
+        const opts = try copyOptions(ra, q.options);
+        const title = try ra.dupe(u8, q.title);
+        // Status questions draw their options in the states' colors.
+        const kind: picker.Kind = switch (run.action.steps[q.step]) {
+            .status => .status,
+            .ask => |k| if (k == .status) .status else .assignee,
+            else => .assignee,
+        };
+        if (self.pick) |p| p.destroy(self.gpa);
+        self.pick = null;
+        const uuid = try self.gpa.dupe(u8, run.uuid);
+        errdefer self.gpa.free(uuid);
+        const identifier = try self.gpa.dupe(u8, run.ticket.identifier);
+        errdefer self.gpa.free(identifier);
+        const team_id = try self.gpa.dupe(u8, "");
+        errdefer self.gpa.free(team_id);
+        const current_id = try self.gpa.dupe(u8, "");
+        self.pick = .{
+            .kind = kind,
+            .uuid = uuid,
+            .identifier = identifier,
+            .team_id = team_id,
+            .current_id = current_id,
+            .fixed = opts,
+            .for_run = true,
+            .title = title,
+        };
+        run.asking = q.step;
+        self.input.clearRetainingCapacity();
+        self.mode = .pick;
+        self.placePick();
+    }
+
+    /// The run's open question is answered with `opt`; go on.
+    fn answer(self: *App, opt: picker.Option) !void {
+        const run = self.run orelse return self.closePick();
+        // The unassigned option's id is "": unassign.
+        run.answers[run.asking] = try run.arena.allocator().dupe(u8, opt.id orelse "");
+        self.closePick();
+        self.advance();
+    }
+
+    fn onSummaryKey(self: *App, key: vaxis.Key) void {
+        const Key = vaxis.Key;
+        if (key.matches(Key.enter, .{})) {
+            self.apply();
+        } else if (key.matches(Key.escape, .{}) or key.matches('q', .{})) {
+            self.cancelRun();
+        }
+    }
+
+    /// Send the run's plan to Linear and run its commands, in the
+    /// background. The task owns the run from here.
+    fn apply(self: *App) void {
+        const run = self.run orelse return;
+        if (run.plan == null) return;
+        if (self.applying) return self.setStatus(.info, "still applying the last action", .{});
+        // Made here so the task never reads App's environment.
+        run.env = self.env.clone(run.arena.allocator()) catch return self.failRun("out of memory", .{});
+        if (self.mode == .summary) self.mode = .normal;
+        self.run = null;
+        if (hasChanges(run.plan.?.changes))
+            self.setStatus(.info, "{s}: updating {s}…", .{ run.action.name, run.ticket.identifier })
+        else
+            self.setStatus(.info, "running {s}…", .{run.action.name});
+        self.group.concurrent(self.io, applyTask, .{ self, run }) catch {
+            self.setStatus(.err, "couldn't start {s}", .{run.action.name});
+            run.destroy(self.gpa);
+            return;
+        };
+        self.applying = true;
+    }
+
+    fn applyTask(self: *App, run: *Run) void {
+        self.applyRun(run);
+        self.loop.postEvent(.{ .action_applied = run }) catch run.destroy(self.gpa);
+    }
+
+    /// The update (when there's anything to change), then the commands in
+    /// order, stopping at the first failure. Runs on the task's thread and
+    /// touches only the run.
+    fn applyRun(self: *App, run: *Run) void {
+        const ra = run.arena.allocator();
+        const plan = run.plan.?;
+        var issue = run.issue;
+        if (hasChanges(plan.changes)) {
+            var diag: linear.Diagnostic = .{};
+            const u = self.client.apply(ra, run.uuid, plan.changes, &diag) catch |err| {
+                run.outcome.update_failed = failMessage(diag, err);
+                return;
+            };
+            run.outcome.updated = true;
+            // The commands see the issue as it is now.
+            issue.identifier = u.identifier;
+            issue.url = u.url;
+            issue.branch = u.branch;
+            issue.team = u.team;
+            issue.status = u.status;
+        }
+        run.outcome.identifier = issue.identifier;
+        if (plan.runs.len == 0) return;
+        const env = if (run.env) |*e| e else unreachable; // made by `apply`
+        action.putIssueEnv(env, issue) catch {
+            run.outcome.run_failed = "out of memory";
+            return;
+        };
+        for (plan.runs) |template| {
+            const command = action.renderAlloc(ra, template, issue) catch |err| {
+                run.outcome.run_failed = if (err == error.OutOfMemory) "out of memory" else "bad command template";
+                return;
+            };
+            if (runShell(self.io, ra, command, env)) |why| {
+                run.outcome.run_failed = why;
+                return;
+            }
+        }
+    }
+
+    fn onActionApplied(self: *App, run: *Run) void {
+        defer run.destroy(self.gpa);
+        self.applying = false;
+        const name = run.action.name;
+        const o = run.outcome;
+        if (o.update_failed) |msg|
+            return self.setStatus(.err, "{s}: couldn't update {s}, nothing changed: {s}", .{ name, run.ticket.identifier, msg });
+        if (o.updated) {
+            // As after assign or status: the issue may not belong in this
+            // tab any more, and its activity has a new entry.
+            if (self.activeTab() != null) self.reload(self.active);
+            self.restartRefreshTimer();
+        }
+        if (o.run_failed) |msg| {
+            if (o.updated) return self.setStatus(.err, "✗ {s}: {s} was updated, but a command failed: {s}", .{ name, o.identifier, msg });
+            return self.setStatus(.err, "✗ {s}: {s}", .{ name, msg });
+        }
+        if (!o.updated) return self.setStatus(.ok, "✓ {s}", .{name});
+        const ra = run.arena.allocator();
+        const what = std.mem.join(ra, " · ", run.plan.?.summary) catch "";
+        if (std.mem.eql(u8, o.identifier, run.ticket.identifier))
+            self.setStatus(.ok, "✓ {s}: {s}: {s}", .{ name, o.identifier, what })
+        else
+            self.setStatus(.ok, "✓ {s}: {s} (now {s}): {s}", .{ name, run.ticket.identifier, o.identifier, what });
+    }
+
+    /// Esc on a run's picker or summary: stop, having sent nothing.
+    fn cancelRun(self: *App) void {
+        const run = self.run orelse return self.closePick();
+        self.setStatus(.info, "{s}: cancelled; nothing changed", .{run.action.name});
+        self.dropRun();
+    }
+
+    /// Stop the run with an error in the footer, prefixed with its name.
+    fn failRun(self: *App, comptime fmt: []const u8, args: anytype) void {
+        const run = self.run orelse return;
+        // Formatted before the run (which may hold `args`) is freed.
+        self.setStatus(.err, "{s}: " ++ fmt, .{run.action.name} ++ args);
+        self.dropRun();
+    }
+
+    /// Forget the run that isn't applying, with its picker or summary.
+    fn dropRun(self: *App) void {
+        const run = self.run orelse return;
+        if (self.pick) |p| if (p.for_run) self.closePick();
+        if (self.mode == .summary) self.mode = .normal;
+        self.run = null;
+        run.destroy(self.gpa);
     }
 
     // ------------------------------------------------------------ comments
@@ -1378,45 +1928,52 @@ pub const App = struct {
         return @errorName(err);
     }
 
+    /// An action made only of commands, rendered for one issue. Everything
+    /// is in `arena`; the task frees it when done.
     const ActionJob = struct {
+        arena: std.heap.ArenaAllocator,
+        /// From config, which outlives the job.
         name: []const u8,
-        command: []u8,
+        commands: []const []const u8,
         env: std.process.Environ.Map,
+
+        fn destroy(self: *ActionJob, gpa: std.mem.Allocator) void {
+            self.arena.deinit();
+            gpa.destroy(self);
+        }
     };
 
+    /// Run the job's commands in order, stopping at the first failure.
     fn actionTask(self: *App, job: *ActionJob) void {
-        defer {
-            job.env.deinit();
-            self.gpa.free(job.command);
-            self.gpa.destroy(job);
-        }
+        defer job.destroy(self.gpa);
         const res = self.gpa.create(ActionResult) catch return;
-        res.* = .{ .name = job.name, .ok = false, .message = &.{} };
-
-        if (std.process.run(self.gpa, self.io, .{
-            .argv = &.{ "/bin/sh", "-c", job.command },
-            .environ_map = &job.env,
-            .stdout_limit = .limited(64 * 1024),
-            .stderr_limit = .limited(64 * 1024),
-        })) |run| {
-            defer self.gpa.free(run.stdout);
-            defer self.gpa.free(run.stderr);
-            res.ok = run.term.success();
-            if (!res.ok) {
-                const line = lastLine(run.stderr) orelse lastLine(run.stdout);
-                res.message = if (line) |l|
-                    self.gpa.dupe(u8, l) catch &.{}
-                else switch (run.term) {
-                    .exited => |code| std.fmt.allocPrint(self.gpa, "exited with code {d}", .{code}) catch &.{},
-                    else => self.gpa.dupe(u8, "killed by a signal") catch &.{},
-                };
-            }
-        } else |err| {
-            res.message = std.fmt.allocPrint(self.gpa, "couldn't run: {s}", .{@errorName(err)}) catch &.{};
+        res.* = .{ .name = job.name, .ok = true, .message = &.{} };
+        for (job.commands) |command| {
+            const why = runShell(self.io, job.arena.allocator(), command, &job.env) orelse continue;
+            res.ok = false;
+            res.message = self.gpa.dupe(u8, why) catch &.{};
+            break;
         }
         self.loop.postEvent(.{ .action_done = res }) catch {
             self.gpa.free(res.message);
             self.gpa.destroy(res);
+        };
+    }
+
+    /// Run `command` with /bin/sh. Null when it succeeds, else why it
+    /// didn't (in `arena`).
+    fn runShell(io: std.Io, arena: std.mem.Allocator, command: []const u8, env: *const std.process.Environ.Map) ?[]const u8 {
+        const run = std.process.run(arena, io, .{
+            .argv = &.{ "/bin/sh", "-c", command },
+            .environ_map = env,
+            .stdout_limit = .limited(64 * 1024),
+            .stderr_limit = .limited(64 * 1024),
+        }) catch |err| return std.fmt.allocPrint(arena, "couldn't run: {s}", .{@errorName(err)}) catch "couldn't run";
+        if (run.term.success()) return null;
+        if (lastLine(run.stderr) orelse lastLine(run.stdout)) |line| return line;
+        return switch (run.term) {
+            .exited => |code| std.fmt.allocPrint(arena, "exited with code {d}", .{code}) catch "failed",
+            else => "killed by a signal",
         };
     }
 
@@ -1484,6 +2041,9 @@ pub const App = struct {
             .choices_done => |res| self.onChoicesDone(res),
             .updated => |job| self.onUpdated(job),
             .commented => |job| self.onCommented(job),
+            .labels_done => |res| self.onLabelsDone(res),
+            .teams_done => |res| self.onTeamsDone(res),
+            .action_applied => |run| self.onActionApplied(run),
             .winsize => {}, // handled in main, which owns the screen
         }
     }
@@ -1591,6 +2151,8 @@ pub const App = struct {
             .pick => try self.onPickKey(key),
             .reply => try self.onReplyKey(key),
             .confirm => try self.onConfirmKey(key),
+            .menu => try self.onMenuKey(key),
+            .summary => self.onSummaryKey(key),
             .normal => {
                 // An error stays visible until the next key press.
                 if (self.status.kind == .err) self.status.kind = .none;
@@ -1631,7 +2193,8 @@ pub const App = struct {
             self.scrollPreview(1);
         } else if (key.matches('k', .{}) or key.matches(Key.up, .{})) {
             self.scrollPreview(-1);
-        } else if (key.matches(Key.space, .{}) or key.matches(Key.page_down, .{})) {
+        } else if (key.matches(Key.page_down, .{})) {
+            // Not space: that opens the action menu.
             self.scrollPreview(page);
         } else if (key.matches(Key.page_up, .{})) {
             self.scrollPreview(-page);
@@ -1687,16 +2250,8 @@ pub const App = struct {
             self.show_preview = !self.show_preview;
         } else if (key.matches(Key.enter, .{})) {
             self.fullscreen = true;
-        } else if (key.matches('e', .{})) {
-            self.startReact();
-        } else if (key.matches('c', .{})) {
-            try self.startComment();
-        } else if (key.matches('R', .{})) {
-            self.startReply();
-        } else if (key.matches('a', .{})) {
-            try self.startPick(.assignee);
-        } else if (key.matches('S', .{})) {
-            try self.startPick(.status);
+        } else if (key.matches(Key.space, .{})) {
+            self.openMenu();
         } else if (key.matches('r', .{})) {
             self.refreshActive();
         } else if (key.matches('/', .{})) {
@@ -1712,10 +2267,10 @@ pub const App = struct {
             }
         } else if (digit(key)) |n| {
             if (n >= 1 and n <= self.tabs.items.len) self.selectTab(n - 1);
-        } else {
-            for (self.cfg.actions) |a| {
-                if (key.matches(a.key[0], .{})) return self.runAction(a);
-            }
+        } else if (boundAction(self.cfg, key)) |name| {
+            // a/S/c/R/e and the config's keybindings. Menu keys only work
+            // inside the menu.
+            try self.startAction(name);
         }
     }
 
@@ -1743,37 +2298,39 @@ pub const App = struct {
         self.refreshActive();
     }
 
-    fn runAction(self: *App, a: action.Action) !void {
+    /// Run an action made only of commands on the selected issue: one
+    /// background task runs them in order, stopping at the first failure.
+    fn runCommands(self: *App, a: action.Action) !void {
         const tab = self.activeTab() orelse return;
-        const issue = tab.selected() orelse {
-            self.setStatus(.err, "no issue selected", .{});
-            return;
-        };
+        const issue = tab.selected() orelse return self.setStatus(.err, "no issue selected", .{});
         // Everything the task needs is copied now: the issue's strings belong
         // to the tab's data, which a refresh could free while the task runs.
         const job = try self.gpa.create(ActionJob);
-        errdefer self.gpa.destroy(job);
-        job.name = a.name;
-        job.command = action.renderAlloc(self.gpa, a.command, issue) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            // Templates are validated when config loads, so this is a bug.
-            else => {
-                self.setStatus(.err, "{s}: bad command template", .{a.name});
-                self.gpa.destroy(job);
-                return;
-            },
+        job.* = .{ .arena = .init(self.gpa), .name = a.name, .commands = &.{}, .env = undefined };
+        errdefer job.destroy(self.gpa);
+        const ja = job.arena.allocator();
+        var buf: [1]action.Step = undefined;
+        var commands: std.ArrayList([]const u8) = .empty;
+        for (a.allSteps(&buf)) |s| if (s == .run) {
+            const command = action.renderAlloc(ja, s.run, issue) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                // Templates are validated when config loads, so this is a bug.
+                else => {
+                    self.setStatus(.err, "{s}: bad command template", .{a.name});
+                    job.destroy(self.gpa);
+                    return;
+                },
+            };
+            try commands.append(ja, command);
         };
-        errdefer self.gpa.free(job.command);
-        job.env = try self.env.clone(self.gpa);
-        errdefer job.env.deinit();
+        job.commands = commands.items;
+        job.env = try self.env.clone(ja);
         try action.putIssueEnv(&job.env, issue);
 
         self.setStatus(.info, "running {s}…", .{a.name});
         self.group.concurrent(self.io, actionTask, .{ self, job }) catch {
             self.setStatus(.err, "couldn't start {s}", .{a.name});
-            job.env.deinit();
-            self.gpa.free(job.command);
-            self.gpa.destroy(job);
+            job.destroy(self.gpa);
         };
     }
 
@@ -1808,6 +2365,113 @@ fn lastLine(text: []const u8) ?[]const u8 {
     return trimmed[start..];
 }
 
+/// Whether `c` changes anything; with nothing to change, a run skips the
+/// update and only runs its commands.
+fn hasChanges(c: linear.Client.Changes) bool {
+    return c.team_id != null or c.state_id != null or c.assignee != null or c.priority != null or
+        c.clear_cycle or c.add_label_ids.len > 0 or c.remove_label_ids.len > 0;
+}
+
+// Copies into a run's arena, so it never points into tab or team data.
+
+fn dupeStrings(arena: std.mem.Allocator, list: []const []const u8) ![]const []const u8 {
+    const out = try arena.alloc([]const u8, list.len);
+    for (list, out) |s, *o| o.* = try arena.dupe(u8, s);
+    return out;
+}
+
+fn dupeOptional(arena: std.mem.Allocator, s: ?[]const u8) !?[]const u8 {
+    return if (s) |v| try arena.dupe(u8, v) else null;
+}
+
+/// `a` with its steps copied, a legacy `.command` becoming its `.run` step.
+fn copyAction(arena: std.mem.Allocator, a: action.Action) !action.Action {
+    var buf: [1]action.Step = undefined;
+    const steps = a.allSteps(&buf);
+    const out = try arena.alloc(action.Step, steps.len);
+    for (steps, out) |s, *o| o.* = switch (s) {
+        .status => |v| .{ .status = try arena.dupe(u8, v) },
+        .team => |v| .{ .team = try arena.dupe(u8, v) },
+        .assign => |v| .{ .assign = try arena.dupe(u8, v) },
+        .run => |v| .{ .run = try arena.dupe(u8, v) },
+        .add_labels => |v| .{ .add_labels = try dupeStrings(arena, v) },
+        .remove_labels => |v| .{ .remove_labels = try dupeStrings(arena, v) },
+        .unassign, .priority, .ask => s,
+    };
+    return .{
+        .name = try arena.dupe(u8, a.name),
+        .key = try arena.dupe(u8, a.key),
+        .steps = out,
+        .confirm = a.confirm,
+    };
+}
+
+fn copyIssue(arena: std.mem.Allocator, issue: model.Issue) !model.Issue {
+    var out = issue;
+    // Every string field, so one added later is copied too.
+    const info = @typeInfo(model.Issue).@"struct";
+    inline for (info.field_names, info.field_types) |name, T| {
+        if (T == []const u8) @field(out, name) = try arena.dupe(u8, @field(issue, name));
+    }
+    if (issue.milestone) |m| out.milestone = .{ .name = try arena.dupe(u8, m.name), .order = m.order };
+    return out;
+}
+
+/// The ticket as `resolve` needs it; its labels come later.
+fn ticketOf(issue: model.Issue) resolve.Ticket {
+    return .{
+        .identifier = issue.identifier,
+        .team_id = issue.team_id,
+        .team_key = issue.team,
+        .state_id = issue.state_id,
+        .state_name = issue.status,
+        .state_type = issue.state_type,
+        .assignee_id = issue.assignee_id,
+        .priority = issue.priority,
+        .current = .{ .labels = &.{}, .cycle_id = null },
+    };
+}
+
+fn copyIssueLabels(arena: std.mem.Allocator, l: model.IssueLabels) !model.IssueLabels {
+    const labels = try arena.alloc(model.Label, l.labels.len);
+    for (l.labels, labels) |x, *o| o.* = .{
+        .id = try arena.dupe(u8, x.id),
+        .name = try arena.dupe(u8, x.name),
+        .team_id = try dupeOptional(arena, x.team_id),
+        .is_group = x.is_group,
+        .parent_id = try dupeOptional(arena, x.parent_id),
+    };
+    return .{ .labels = labels, .cycle_id = try dupeOptional(arena, l.cycle_id) };
+}
+
+fn copyOptions(arena: std.mem.Allocator, opts: []const picker.Option) ![]const picker.Option {
+    const out = try arena.alloc(picker.Option, opts.len);
+    for (opts, out) |o, *c| {
+        c.* = o;
+        c.id = try dupeOptional(arena, o.id);
+        c.label = try arena.dupe(u8, o.label);
+        c.detail = try arena.dupe(u8, o.detail);
+    }
+    return out;
+}
+
+fn copyPlan(arena: std.mem.Allocator, p: resolve.Plan) !resolve.Plan {
+    var c = p.changes;
+    c.team_id = try dupeOptional(arena, c.team_id);
+    c.state_id = try dupeOptional(arena, c.state_id);
+    if (c.assignee) |a| if (a == .set) {
+        c.assignee = .{ .set = try arena.dupe(u8, a.set) };
+    };
+    c.add_label_ids = try dupeStrings(arena, c.add_label_ids);
+    c.remove_label_ids = try dupeStrings(arena, c.remove_label_ids);
+    return .{
+        .changes = c,
+        .summary = try dupeStrings(arena, p.summary),
+        .runs = try dupeStrings(arena, p.runs),
+        .nothing_to_do = p.nothing_to_do,
+    };
+}
+
 test lastLine {
     try std.testing.expectEqualStrings("boom", lastLine("ok\nboom\n\n").?);
     try std.testing.expectEqual(@as(?[]const u8, null), lastLine("  \n"));
@@ -1832,6 +2496,74 @@ test "moving the selection skips group headers and stops at the ends" {
     tab.moveBy(-1);
     try std.testing.expectEqual(@as(usize, 2), tab.cursor);
     try std.testing.expectEqual(@as(usize, 4), tab.lastIssueRow().?);
+}
+
+/// The commented-out examples from config.example.zon, switched on.
+const test_config =
+    \\.{
+    \\    .actions = .{
+    \\        .{ .name = "misrouted", .key = "m", .steps = .{ .{ .ask = .team }, .{ .add_labels = .{"Misrouted"} } } },
+    \\        .{ .name = "blocked", .key = "x", .steps = .{ .{ .status = "Blocked" }, .{ .add_labels = .{"Blocked"} } } },
+    \\        .{ .name = "triage", .key = "t", .confirm = false, .steps = .{ .{ .assign = "me" }, .{ .run = "echo {{id}}" } } },
+    \\        .{ .name = "worktree", .key = "w", .command = "wt switch --create {{branch}}" },
+    \\    },
+    \\    .keybindings = .{ .{ .key = "t", .action = "triage" } },
+    \\}
+;
+
+fn testConfig(arena: *std.heap.ArenaAllocator) !config.Config {
+    return (try config.parse(arena.allocator(), std.testing.allocator, test_config, "config.zon")).ok;
+}
+
+test "menu lists built-ins then config actions" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const cfg = try testConfig(&arena);
+    const entries = try menuEntries(arena.allocator(), cfg);
+
+    const builtins = [_]struct { u8, []const u8 }{ .{ 'a', "assign" }, .{ 'S', "status" }, .{ 'c', "comment" }, .{ 'R', "reply" }, .{ 'e', "react" } };
+    try std.testing.expectEqual(builtins.len + cfg.actions.len, entries.len);
+    for (builtins, entries[0..builtins.len]) |want, e| {
+        try std.testing.expectEqual(want[0], e.key);
+        try std.testing.expectEqualStrings(want[1], e.name);
+        try std.testing.expect(e.builtin);
+    }
+    const rest = entries[builtins.len..];
+    const want = [_]struct { u8, []const u8, []const u8 }{
+        .{ 'm', "misrouted", "team…, + Misrouted" },
+        .{ 'x', "blocked", "→ Blocked, + Blocked" },
+        .{ 't', "triage", "→ me, echo {{id}}" },
+        .{ 'w', "worktree", "wt switch --create {{branch}}" },
+        .{ 'o', "open", "open {{url}}" },
+        .{ 'y', "copy-id", "printf %s {{id}} | pbcopy" },
+        .{ 'b', "copy-branch", "printf %s {{branch}} | pbcopy" },
+    };
+    try std.testing.expectEqual(want.len, rest.len);
+    for (want, rest) |w, e| {
+        try std.testing.expectEqual(w[0], e.key);
+        try std.testing.expectEqualStrings(w[1], e.name);
+        try std.testing.expectEqualStrings(w[2], e.description);
+        try std.testing.expect(!e.builtin);
+    }
+}
+
+test "global bindings find their action" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const cfg = try testConfig(&arena);
+    try std.testing.expectEqualStrings("assign", boundAction(cfg, .{ .codepoint = 'a' }).?);
+    try std.testing.expectEqualStrings("status", boundAction(cfg, .{ .codepoint = 'S' }).?);
+    try std.testing.expectEqualStrings("triage", boundAction(cfg, .{ .codepoint = 't' }).?);
+    try std.testing.expectEqual(@as(?[]const u8, null), boundAction(cfg, .{ .codepoint = 'j' }));
+    // ctrl+a isn't a.
+    try std.testing.expectEqual(@as(?[]const u8, null), boundAction(cfg, .{ .codepoint = 'a', .mods = .{ .ctrl = true } }));
+}
+
+test "a plan with nothing to change sends no update" {
+    try std.testing.expect(!hasChanges(.{}));
+    try std.testing.expect(hasChanges(.{ .clear_cycle = true }));
+    try std.testing.expect(hasChanges(.{ .assignee = .clear }));
+    try std.testing.expect(hasChanges(.{ .remove_label_ids = &.{"l"} }));
 }
 
 test sourceEql {

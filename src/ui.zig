@@ -157,7 +157,7 @@ fn drawPicker(app: *App, win: Window, frame: Frame) void {
     preview.cutImages(outer);
     const box = outer.child(.{ .border = .{ .where = .all, .style = .{ .fg = accent } } });
     box.fill(.{ .style = .{} });
-    const title = switch (p.kind) {
+    const title = if (p.title.len > 0) frame.fmt(" {s}: {s} ", .{ p.identifier, p.title }) else switch (p.kind) {
         .assignee => frame.fmt(" Assign {s} ", .{p.identifier}),
         .status => frame.fmt(" Status of {s} ", .{p.identifier}),
     };
@@ -478,7 +478,7 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
         }
     }.put;
     if (app.mode == .pick) {
-        const verb = if (app.pick) |p| (if (p.kind == .assignee) "assign" else "set status") else "pick";
+        const verb = if (app.pick) |p| (if (p.for_run) "pick" else if (p.kind == .assignee) "assign" else "set status") else "pick";
         hint(win, &col, frame, "type", "narrow", key_style);
         hint(win, &col, frame, "↑/↓", "move", key_style);
         hint(win, &col, frame, "enter", verb, key_style);
