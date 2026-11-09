@@ -73,6 +73,9 @@ pub const Run = struct {
     waiting: ?Wait = null,
     /// The step the open picker answers.
     asking: usize = 0,
+    /// When its picker or summary appeared on its own (data arrived), on
+    /// the awake clock; null when a key opened it. See `enterAccepted`.
+    shown_at: ?i96 = null,
     /// The environment for its commands, made when it's applied.
     env: ?std.process.Environ.Map = null,
     /// Filled in by the background task.
@@ -1030,7 +1033,8 @@ pub const App = struct {
             if (p.for_run) self.cancelRun() else self.closePick();
         } else if (key.matches(Key.enter, .{})) {
             if (p.choice >= opts.len) return;
-            if (p.for_run) try self.answer(opts[p.choice]) else try self.sendUpdate(opts[p.choice]);
+            if (!p.for_run) return self.sendUpdate(opts[p.choice]);
+            if (self.runEnterAccepted()) try self.answer(opts[p.choice]);
         } else if (key.matches(Key.down, .{}) or key.matches('n', .{ .ctrl = true }) or key.matches(Key.tab, .{})) {
             if (p.choice + 1 < opts.len) p.choice += 1;
         } else if (key.matches(Key.up, .{}) or key.matches('p', .{ .ctrl = true }) or key.matches(Key.tab, .{ .shift = true })) {
@@ -1090,7 +1094,7 @@ pub const App = struct {
         const w = run.waiting orelse return;
         if (w != .team or !std.mem.eql(u8, w.team, res.team_id)) return;
         switch (res.outcome) {
-            .ready => self.advance(),
+            .ready => self.advance(.data),
             .failed => |msg| self.failRun("couldn't load the team's statuses and labels: {s}", .{msg}),
         }
     }
@@ -1180,6 +1184,7 @@ pub const App = struct {
     fn openMenu(self: *App) void {
         const tab = self.activeTab() orelse return;
         if (tab.selected() == null) return self.setStatus(.err, "no issue selected", .{});
+        self.cancelWaitingRun();
         self.menu_choice = 0;
         self.mode = .menu;
     }
@@ -1258,7 +1263,7 @@ pub const App = struct {
         }
         self.dropRun(); // one run at a time (startAction has already dropped it)
         self.run = run;
-        if (changes_linear) self.setStatus(.info, "{s}: loading…", .{a.name}) else self.advance();
+        if (changes_linear) self.setStatus(.info, "{s}: loading…", .{a.name}) else self.advance(.key);
     }
 
     fn loadIssueLabels(self: *App, run: *Run) !void {
@@ -1288,7 +1293,7 @@ pub const App = struct {
                 const copy = copyIssueLabels(run.arena.allocator(), l) catch return self.failRun("out of memory", .{});
                 run.current = copy;
                 run.ticket.current = copy;
-                self.advance();
+                self.advance(.data);
             },
         }
     }
@@ -1324,7 +1329,7 @@ pub const App = struct {
             .ready => {
                 if (self.all_teams) |old| old.destroy(self.gpa);
                 self.all_teams = res;
-                if (waiting) self.advance();
+                if (waiting) self.advance(.data);
             },
         }
     }
@@ -1340,11 +1345,39 @@ pub const App = struct {
     /// Work out the run as far as the data allows, then wait, ask, stop,
     /// or show the summary. Called again whenever something it waits for
     /// arrives or a question is answered.
-    fn advance(self: *App) void {
-        self.tryAdvance() catch |err| self.failRun("{s}", .{@errorName(err)});
+    /// `by`: a key press (an answer, or starting the run), or data that
+    /// arrived on its own.
+    fn advance(self: *App, by: Trigger) void {
+        const run = self.run orelse return;
+        // You've opened something else meanwhile (normally that already
+        // cancelled it): its picker or summary must not take over keys
+        // meant for that.
+        if (self.mode != .normal) {
+            self.setStatus(.info, "{s}: cancelled", .{run.action.name});
+            return self.dropRun();
+        }
+        self.tryAdvance(by) catch |err| self.failRun("{s}", .{@errorName(err)});
     }
 
-    fn tryAdvance(self: *App) !void {
+    const Trigger = enum { key, data };
+
+    /// Leaving the list for another mode (menu, filter, help) cancels a run
+    /// still waiting for data, so it can't pop up over what you opened.
+    fn cancelWaitingRun(self: *App) void {
+        const run = self.run orelse return;
+        if (run.waiting == null) return;
+        self.setStatus(.info, "{s}: cancelled", .{run.action.name});
+        self.dropRun();
+    }
+
+    /// Whether Enter may answer the run's picker or confirm its summary
+    /// yet; see `enterAccepted`.
+    fn runEnterAccepted(self: *App) bool {
+        const run = self.run orelse return true;
+        return enterAccepted(run.shown_at, std.Io.Clock.awake.now(self.io).nanoseconds);
+    }
+
+    fn tryAdvance(self: *App, by: Trigger) !void {
         const run = self.run orelse return;
         if (run.current == null) {
             run.waiting = .labels;
@@ -1368,6 +1401,9 @@ pub const App = struct {
             .answers = run.answers,
         });
         run.waiting = null;
+        // A picker or summary that appears because data arrived ignores
+        // Enter for a moment: a key already on its way wasn't meant for it.
+        run.shown_at = if (by == .data) std.Io.Clock.awake.now(self.io).nanoseconds else null;
         switch (result) {
             .need_teams => {
                 run.waiting = .teams;
@@ -1438,13 +1474,13 @@ pub const App = struct {
         // The unassigned option's id is "": unassign.
         run.answers[run.asking] = try run.arena.allocator().dupe(u8, opt.id orelse "");
         self.closePick();
-        self.advance();
+        self.advance(.key);
     }
 
     fn onSummaryKey(self: *App, key: vaxis.Key) void {
         const Key = vaxis.Key;
         if (key.matches(Key.enter, .{})) {
-            self.apply();
+            if (self.runEnterAccepted()) self.apply();
         } else if (key.matches(Key.escape, .{}) or key.matches('q', .{})) {
             self.cancelRun();
         }
@@ -2157,6 +2193,9 @@ pub const App = struct {
                 // An error stays visible until the next key press.
                 if (self.status.kind == .err) self.status.kind = .none;
                 try self.onNormalKey(key);
+                // Filter, help, the menu, or anything else that leaves the
+                // list cancels a run still waiting for data.
+                if (self.mode != .normal) self.cancelWaitingRun();
             },
         }
     }
@@ -2365,6 +2404,18 @@ fn lastLine(text: []const u8) ?[]const u8 {
     return trimmed[start..];
 }
 
+/// How long Enter is ignored on a run's picker or summary that appeared on
+/// its own, so a key already on its way (meant for whatever was on screen)
+/// can't confirm it.
+const enter_guard_ns: i96 = 300 * std.time.ns_per_ms;
+
+/// Whether Enter may answer or confirm a run's box shown at `shown_at`
+/// (null: a key opened it) when it's now `now`.
+fn enterAccepted(shown_at: ?i96, now: i96) bool {
+    const at = shown_at orelse return true;
+    return now - at >= enter_guard_ns;
+}
+
 /// Whether `c` changes anything; with nothing to change, a run skips the
 /// update and only runs its commands.
 fn hasChanges(c: linear.Client.Changes) bool {
@@ -2557,6 +2608,15 @@ test "global bindings find their action" {
     try std.testing.expectEqual(@as(?[]const u8, null), boundAction(cfg, .{ .codepoint = 'j' }));
     // ctrl+a isn't a.
     try std.testing.expectEqual(@as(?[]const u8, null), boundAction(cfg, .{ .codepoint = 'a', .mods = .{ .ctrl = true } }));
+}
+
+test "enter is ignored for a moment on a box that appeared on its own" {
+    const ms = std.time.ns_per_ms;
+    try std.testing.expect(enterAccepted(null, 0)); // opened by a key
+    try std.testing.expect(!enterAccepted(1000 * ms, 1000 * ms));
+    try std.testing.expect(!enterAccepted(1000 * ms, 1299 * ms));
+    try std.testing.expect(enterAccepted(1000 * ms, 1300 * ms));
+    try std.testing.expect(enterAccepted(1000 * ms, 5000 * ms));
 }
 
 test "a plan with nothing to change sends no update" {
