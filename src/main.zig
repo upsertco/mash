@@ -240,6 +240,7 @@ test {
     _ = @import("colors.zig");
     _ = @import("picker.zig");
     _ = @import("draft.zig");
+    _ = @import("resolve.zig");
 }
 
 test "sample config parses" {
