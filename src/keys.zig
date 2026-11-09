@@ -15,12 +15,20 @@ pub const Key = struct {
     }
 };
 
-/// Read a key name such as "a", "B" or "ctrl+b". Null if malformed.
+/// Read a key name such as "a", "B" or "ctrl+b". Null if malformed, or if
+/// the key could never fire: control characters, `ctrl+` with a capital
+/// (terminals report the lowercase letter), and the ctrl keys terminals send
+/// as tab, enter, esc and backspace.
 pub fn parse(s: []const u8) ?Key {
     const prefix = "ctrl+";
     const ctrl = std.mem.startsWith(u8, s, prefix);
     const rest = if (ctrl) s[prefix.len..] else s;
     const cp = oneChar(rest) orelse return null;
+    if (cp < 0x20 or cp == 0x7f) return null;
+    if (ctrl) {
+        if (cp >= 'A' and cp <= 'Z') return null;
+        if (cp == 'i' or cp == 'm' or cp == '[' or cp == 'h') return null;
+    }
     return .{ .codepoint = cp, .ctrl = ctrl };
 }
 
@@ -57,7 +65,8 @@ pub fn isFixed(k: Key) bool {
     };
 }
 
-/// Write the key's name into `buf` and return the written part.
+/// Write the key's name into `buf` and return the written part. `buf` must
+/// be at least 9 bytes.
 pub fn format(buf: []u8, k: Key) []const u8 {
     var n: usize = 0;
     if (k.ctrl) {
@@ -89,6 +98,13 @@ test "key names parse" {
     try std.testing.expect(parse("ab") == null);
     try std.testing.expect(parse("ctrl+ab") == null);
     try std.testing.expect(parse("shift+a") == null);
+}
+
+test "keys that can never fire are not keys" {
+    for ([_][]const u8{ "\t", "\n", "\x1b", "\x7f", "ctrl+\t", "ctrl+\x7f", "ctrl+B", "ctrl+i", "ctrl+m", "ctrl+[", "ctrl+h" }) |s| {
+        try std.testing.expect(parse(s) == null);
+    }
+    try std.testing.expect(parse("ctrl+j") != null);
 }
 
 test "fixed keys" {
