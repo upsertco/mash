@@ -105,9 +105,28 @@ pub const Activity = struct {
 
     /// The `n`th comment, counting from the top in display order.
     pub fn comment(self: Activity, n: usize) ?Comment {
+        const e = self.commentEntry(n) orelse return null;
+        return e.what.comment;
+    }
+
+    /// The entry holding the `n`th comment (for who wrote it and when).
+    pub fn commentEntry(self: Activity, n: usize) ?Entry {
         var i: usize = 0;
         for (self.entries) |e| if (e.what == .comment) {
-            if (i == n) return e.what.comment;
+            if (i == n) return e;
+            i += 1;
+        };
+        return null;
+    }
+
+    /// The comment that starts the `n`th comment's thread: itself, unless
+    /// it's a reply. Replies come right after their thread's first comment.
+    pub fn threadStart(self: Activity, n: usize) ?Comment {
+        var start: ?Comment = null;
+        var i: usize = 0;
+        for (self.entries) |e| if (e.what == .comment) {
+            if (!e.what.comment.reply) start = e.what.comment;
+            if (i == n) return start;
             i += 1;
         };
         return null;
@@ -229,4 +248,22 @@ test "SortBy.next wraps around" {
 test "StateType.parse falls back to unknown" {
     try std.testing.expectEqual(StateType.started, StateType.parse("started"));
     try std.testing.expectEqual(StateType.unknown, StateType.parse("something-new"));
+}
+
+test "a reply's thread starts at the comment above its run of replies" {
+    const entries = [_]Entry{
+        .{ .at = "1", .actor = "ann", .what = .{ .comment = .{ .id = "c1", .body = "first" } } },
+        .{ .at = "2", .actor = "bob", .what = .{ .comment = .{ .id = "r1", .body = "re", .reply = true } } },
+        .{ .at = "3", .actor = "ann", .what = .{ .status = .{ .from = "Todo", .from_type = .unstarted, .to = "Done", .to_type = .completed } } },
+        .{ .at = "4", .actor = "cat", .what = .{ .comment = .{ .id = "c2", .body = "second" } } },
+        .{ .at = "5", .actor = "dan", .what = .{ .comment = .{ .id = "r2", .body = "re", .reply = true } } },
+        .{ .at = "6", .actor = "eve", .what = .{ .comment = .{ .id = "r3", .body = "re", .reply = true } } },
+    };
+    const a: Activity = .{ .viewer_id = "me", .entries = &entries };
+    try std.testing.expectEqualStrings("c1", a.threadStart(0).?.id);
+    try std.testing.expectEqualStrings("c1", a.threadStart(1).?.id);
+    try std.testing.expectEqualStrings("c2", a.threadStart(2).?.id);
+    try std.testing.expectEqualStrings("c2", a.threadStart(4).?.id);
+    try std.testing.expectEqualStrings("eve", a.commentEntry(4).?.actor);
+    try std.testing.expect(a.threadStart(5) == null);
 }

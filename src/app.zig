@@ -18,6 +18,8 @@ const preview = @import("preview.zig");
 const images = @import("images.zig");
 const emoji = @import("emoji.zig");
 const picker = @import("picker.zig");
+const draft = @import("draft.zig");
+const columns = @import("columns.zig");
 
 pub const Event = union(enum) {
     key_press: vaxis.Key,
@@ -37,6 +39,7 @@ pub const Event = union(enum) {
     reacted: *ReactJob,
     choices_done: *ChoicesResult,
     updated: *UpdateJob,
+    commented: *CommentJob,
 };
 
 /// A team's states and people as fetched (or why they couldn't be).
@@ -99,6 +102,50 @@ pub const UpdateJob = struct {
         gpa.free(self.done);
         gpa.free(self.doing);
         if (self.message.len > 0) gpa.free(self.message);
+        gpa.destroy(self);
+    }
+};
+
+/// A comment being written, from `c` or `R` until it's posted or put away.
+/// Heap-allocated so its arena stays put.
+pub const Compose = struct {
+    arena: std.heap.ArenaAllocator,
+    /// Which draft this is: the issue's uuid, or for a reply, the uuid, "/"
+    /// and the id of the comment that starts the thread.
+    key: []const u8,
+    uuid: []const u8,
+    updated_at: []const u8,
+    /// What the editor's note says: the issue, and the comment answered.
+    note: draft.Note,
+    /// For a reply: the comment that starts the thread (Linear's threads
+    /// are one level deep, so a reply to a reply goes there too).
+    parent_id: ?[]const u8 = null,
+    /// The temporary file the editor has open, while it does.
+    path: []const u8 = "",
+
+    fn destroy(self: *Compose, gpa: std.mem.Allocator) void {
+        self.arena.deinit();
+        gpa.destroy(self);
+    }
+};
+
+/// Posting a comment. Goes to a background task and comes back as
+/// `Event.commented`.
+pub const CommentJob = struct {
+    arena: std.heap.ArenaAllocator,
+    /// The draft it came from, to drop once it's posted.
+    key: []const u8,
+    uuid: []const u8,
+    updated_at: []const u8,
+    identifier: []const u8,
+    body: []const u8,
+    parent_id: ?[]const u8,
+    failed: bool = false,
+    /// Why it failed, in `arena`.
+    message: []const u8 = "",
+
+    fn destroy(self: *CommentJob, gpa: std.mem.Allocator) void {
+        self.arena.deinit();
         gpa.destroy(self);
     }
 };
@@ -341,7 +388,7 @@ pub const App = struct {
     group: std.Io.Group = .init,
     tabs: std.ArrayList(Tab) = .empty,
     active: usize = 0,
-    mode: enum { normal, filter, help, react, pick } = .normal,
+    mode: enum { normal, filter, help, react, pick, reply, confirm } = .normal,
     input: vaxis.widgets.TextInput,
     /// Starts from config's `show_preview`; `p` toggles it.
     show_preview: bool = false,
@@ -395,6 +442,18 @@ pub const App = struct {
     choices: std.StringHashMapUnmanaged(ChoicesSlot) = .empty,
     /// An assignment or status change is on its way to Linear.
     updating: bool = false,
+
+    /// The comment being written, if any. `mode == .confirm` while its box
+    /// asks whether to post it.
+    compose: ?*Compose = null,
+    /// Comments written but not posted yet, by `Compose.key` (keys and
+    /// text gpa-owned). Kept until posted or emptied, for this session.
+    drafts: std.StringHashMapUnmanaged([]u8) = .empty,
+    /// The editor should open for `compose`. Main does that between frames,
+    /// since it owns the terminal, then calls `editorClosed`.
+    editor_wanted: bool = false,
+    /// A comment is on its way to Linear.
+    commenting: bool = false,
 
     /// Images by URL (keys are gpa-owned).
     images: preview.ImageCache = .empty,
@@ -473,6 +532,13 @@ pub const App = struct {
         }
         self.activity.deinit(self.gpa);
         if (self.pick) |p| p.destroy(self.gpa);
+        if (self.compose) |c| c.destroy(self.gpa);
+        var drafts = self.drafts.iterator();
+        while (drafts.next()) |e| {
+            self.gpa.free(e.key_ptr.*);
+            self.gpa.free(e.value_ptr.*);
+        }
+        self.drafts.deinit(self.gpa);
         var ch = self.choices.iterator();
         while (ch.next()) |e| {
             if (e.value_ptr.result) |r| r.destroy(self.gpa);
@@ -503,6 +569,7 @@ pub const App = struct {
             .reacted => |r| r.destroy(self.gpa),
             .choices_done => |r| r.destroy(self.gpa),
             .updated => |r| r.destroy(self.gpa),
+            .commented => |r| r.destroy(self.gpa),
             else => {},
         }
     }
@@ -950,7 +1017,264 @@ pub const App = struct {
         self.restartRefreshTimer();
     }
 
+    // ------------------------------------------------------------ comments
+
+    /// `c`: write a new comment on the selected issue.
+    fn startComment(self: *App) !void {
+        const tab = self.activeTab() orelse return;
+        const issue = tab.selected() orelse return self.setStatus(.err, "no issue selected", .{});
+        try self.beginCompose(issue, null);
+    }
+
+    /// `R`: pick a comment to reply to, starting with the one you're reading.
+    fn startReply(self: *App) void {
+        const tab = self.activeTab() orelse return;
+        const issue = tab.selected() orelse return self.setStatus(.err, "no issue selected", .{});
+        // Comments live in the preview, so make sure there is one.
+        if (self.preview_area == null) self.fullscreen = true;
+        const a = self.readyActivity(issue.uuid) orelse
+            return self.setStatus(.info, "activity is still loading; try again in a moment", .{});
+        const n = a.commentCount();
+        if (n == 0) return self.setStatus(.info, "no comments to reply to; c writes a new one", .{});
+        self.react_target = self.commentOnScreen(issue.uuid, n);
+        self.react_follow = true;
+        self.mode = .reply;
+    }
+
+    fn onReplyKey(self: *App, key: vaxis.Key) !void {
+        const Key = vaxis.Key;
+        if (key.matches(Key.escape, .{}) or key.matches('q', .{}) or key.matches('R', .{})) {
+            self.mode = .normal;
+        } else if (key.matches('j', .{}) or key.matches(Key.down, .{})) {
+            self.moveReactTarget(1);
+        } else if (key.matches('k', .{}) or key.matches(Key.up, .{})) {
+            self.moveReactTarget(-1);
+        } else if (key.matches(Key.enter, .{})) {
+            self.mode = .normal;
+            const tab = self.activeTab() orelse return;
+            const issue = tab.selected() orelse return;
+            try self.beginCompose(issue, self.react_target);
+        }
+    }
+
+    /// Get ready to write on `issue`: a new comment, or a reply to its
+    /// `reply_to`th comment. The editor opens next (see `editor_wanted`).
+    fn beginCompose(self: *App, issue: model.Issue, reply_to: ?usize) !void {
+        if (self.commenting) return self.setStatus(.info, "still posting the last comment", .{});
+        // The comment answered, and the one that starts its thread.
+        var answered: ?struct { model.Entry, model.Comment } = null;
+        if (reply_to) |n| {
+            const act = self.readyActivity(issue.uuid) orelse
+                return self.setStatus(.info, "activity is still loading; try again in a moment", .{});
+            const e = act.commentEntry(n) orelse return;
+            answered = .{ e, act.threadStart(n) orelse return };
+        }
+        const c = try self.gpa.create(Compose);
+        c.* = .{ .arena = .init(self.gpa), .key = "", .uuid = "", .updated_at = "", .note = .{ .identifier = "", .title = "" } };
+        errdefer c.destroy(self.gpa);
+        const a = c.arena.allocator();
+        c.uuid = try a.dupe(u8, issue.uuid);
+        c.updated_at = try a.dupe(u8, issue.updated_at);
+        c.note = .{ .identifier = try a.dupe(u8, issue.identifier), .title = try a.dupe(u8, issue.title) };
+        c.key = c.uuid;
+        if (answered) |pair| {
+            const e, const thread = pair;
+            const buf = try a.create(columns.TimeBuf);
+            const since = columns.ago(buf, e.at, self.now());
+            c.note.reply_to = .{
+                .author = try a.dupe(u8, e.actor),
+                .ago = if (since.len > 0) try std.fmt.allocPrint(a, "{s} ago", .{since}) else "",
+                .body = try a.dupe(u8, e.what.comment.body),
+            };
+            c.parent_id = try a.dupe(u8, thread.id);
+            c.key = try std.fmt.allocPrint(a, "{s}/{s}", .{ c.uuid, thread.id });
+        }
+        self.closeCompose();
+        self.compose = c;
+        self.editor_wanted = true;
+    }
+
+    fn closeCompose(self: *App) void {
+        if (self.compose) |c| c.destroy(self.gpa);
+        self.compose = null;
+        if (self.mode == .confirm) self.mode = .normal;
+    }
+
+    /// Seconds since the epoch.
+    fn now(self: *App) i64 {
+        return @intCast(@divFloor(std.Io.Clock.real.now(self.io).nanoseconds, std.time.ns_per_s));
+    }
+
+    /// Called by main just before it hands the terminal to the editor:
+    /// writes the file to edit and returns the command that opens it. null
+    /// (with the reason in the footer) when there's nothing to edit.
+    pub fn editorStart(self: *App) ?[]const []const u8 {
+        const c = self.compose orelse return null;
+        return self.writeEditorFile(c) catch |err| {
+            self.setStatus(.err, "couldn't write the comment to a file: {s}", .{@errorName(err)});
+            self.closeCompose();
+            return null;
+        };
+    }
+
+    fn writeEditorFile(self: *App, c: *Compose) ![]const []const u8 {
+        const a = c.arena.allocator();
+        const text = try draft.template(a, self.drafts.get(c.key) orelse "", c.note);
+        const dir = std.mem.trimEnd(u8, nonEmpty(self.env.get("TMPDIR")) orelse "/tmp", "/");
+        const stamp = std.Io.Clock.real.now(self.io).nanoseconds;
+        c.path = try std.fmt.allocPrint(a, "{s}/ltui-{s}-{d}.md", .{ dir, c.note.identifier, stamp });
+        try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = c.path, .data = text, .flags = .{ .exclusive = true } });
+        // Through the shell, so an editor setting with arguments ("code -w") works.
+        const editor = nonEmpty(self.env.get("VISUAL")) orelse nonEmpty(self.env.get("EDITOR")) orelse "vi";
+        const script = try std.fmt.allocPrint(a, "{s} \"$1\"", .{editor});
+        return try a.dupe([]const u8, &.{ "/bin/sh", "-c", script, "ltui", c.path });
+    }
+
+    /// Called by main once the editor has quit: `ran` is whether it exited
+    /// cleanly, or why it couldn't start. Shows what you wrote to confirm,
+    /// or drops it when it's empty.
+    pub fn editorClosed(self: *App, ran: anyerror!bool) void {
+        const c = self.compose orelse return;
+        defer std.Io.Dir.cwd().deleteFile(self.io, c.path) catch {};
+        const ok = ran catch |err| {
+            self.setStatus(.err, "couldn't open your editor: {s}", .{@errorName(err)});
+            return self.closeCompose();
+        };
+        // Like `:cq` in vim: quitting with an error leaves things as they were.
+        if (!ok) {
+            self.setStatus(.info, "the editor quit with an error, so nothing changed", .{});
+            return self.closeCompose();
+        }
+        const text = std.Io.Dir.cwd().readFileAlloc(self.io, c.path, self.gpa, .limited(1024 * 1024)) catch |err| {
+            self.setStatus(.err, "couldn't read the comment back: {s}", .{@errorName(err)});
+            return self.closeCompose();
+        };
+        defer self.gpa.free(text);
+        const body = draft.extract(text);
+        if (body.len == 0) {
+            self.dropDraft(c.key);
+            self.setStatus(.info, "nothing written, so nothing posted", .{});
+            return self.closeCompose();
+        }
+        self.saveDraft(c.key, body) catch {
+            self.setStatus(.err, "out of memory keeping the comment", .{});
+            return self.closeCompose();
+        };
+        self.mode = .confirm;
+    }
+
+    /// The text waiting to be posted, while its box is open.
+    pub fn confirmText(self: *App) []const u8 {
+        const c = self.compose orelse return "";
+        return self.drafts.get(c.key) orelse "";
+    }
+
+    fn onConfirmKey(self: *App, key: vaxis.Key) !void {
+        const Key = vaxis.Key;
+        if (key.matches(Key.enter, .{})) {
+            try self.postComment();
+        } else if (key.matches('e', .{})) {
+            self.mode = .normal;
+            self.editor_wanted = true;
+        } else if (key.matches(Key.escape, .{}) or key.matches('q', .{})) {
+            const reply = if (self.compose) |c| c.parent_id != null else false;
+            self.closeCompose();
+            if (reply)
+                self.setStatus(.info, "draft kept; R on that thread opens it again", .{})
+            else
+                self.setStatus(.info, "draft kept; c opens it again", .{});
+        }
+    }
+
+    fn postComment(self: *App) !void {
+        const c = self.compose orelse return;
+        const body = self.drafts.get(c.key) orelse return self.closeCompose();
+        const job = try self.gpa.create(CommentJob);
+        job.* = .{ .arena = .init(self.gpa), .key = "", .uuid = "", .updated_at = "", .identifier = "", .body = "", .parent_id = null };
+        errdefer job.destroy(self.gpa);
+        const a = job.arena.allocator();
+        job.key = try a.dupe(u8, c.key);
+        job.uuid = try a.dupe(u8, c.uuid);
+        job.updated_at = try a.dupe(u8, c.updated_at);
+        job.identifier = try a.dupe(u8, c.note.identifier);
+        job.body = try a.dupe(u8, body);
+        if (c.parent_id) |p| job.parent_id = try a.dupe(u8, p);
+
+        self.group.concurrent(self.io, commentTask, .{ self, job }) catch {
+            job.destroy(self.gpa);
+            return self.setStatus(.err, "couldn't start posting the comment; it's kept as a draft", .{});
+        };
+        self.commenting = true;
+        self.closeCompose();
+        self.setStatus(.info, "posting on {s}…", .{job.identifier});
+    }
+
+    fn commentTask(self: *App, job: *CommentJob) void {
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        var diag: linear.Diagnostic = .{};
+        self.client.comment(arena.allocator(), job.uuid, job.body, job.parent_id, &diag) catch |err| {
+            job.failed = true;
+            job.message = job.arena.allocator().dupe(u8, failMessage(diag, err)) catch "";
+        };
+        self.loop.postEvent(.{ .commented = job }) catch job.destroy(self.gpa);
+    }
+
+    fn onCommented(self: *App, job: *CommentJob) void {
+        defer job.destroy(self.gpa);
+        self.commenting = false;
+        const reply = job.parent_id != null;
+        if (job.failed) return self.setStatus(.err, "couldn't post on {s}: {s} (draft kept; {s} to try again)", .{
+            job.identifier, job.message, if (reply) "R on that thread" else "c",
+        });
+        self.dropDraft(job.key);
+        self.setStatus(.ok, "{s} on {s}", .{ if (reply) "Replied" else "Commented", job.identifier });
+        self.loadActivity(job.uuid, job.updated_at);
+    }
+
+    fn saveDraft(self: *App, key: []const u8, text: []const u8) !void {
+        const copy = try self.gpa.dupe(u8, text);
+        errdefer self.gpa.free(copy);
+        const gop = try self.drafts.getOrPut(self.gpa, key);
+        if (gop.found_existing) {
+            self.gpa.free(gop.value_ptr.*);
+        } else {
+            gop.key_ptr.* = self.gpa.dupe(u8, key) catch |err| {
+                self.drafts.removeByPtr(gop.key_ptr);
+                return err;
+            };
+        }
+        gop.value_ptr.* = copy;
+    }
+
+    fn dropDraft(self: *App, key: []const u8) void {
+        const kv = self.drafts.fetchRemove(key) orelse return;
+        self.gpa.free(kv.key);
+        self.gpa.free(kv.value);
+    }
+
     // ------------------------------------------------------------ images
+
+    /// Forget the images sent to the terminal. The terminal drops them when
+    /// another program (the editor) has the screen; they're downloaded again
+    /// when next shown.
+    pub fn forgetImages(self: *App) void {
+        var gone: std.ArrayList([]const u8) = .empty;
+        defer gone.deinit(self.gpa);
+        var it = self.images.iterator();
+        while (it.next()) |e| switch (e.value_ptr.*) {
+            .ready => |img| {
+                if (self.vx) |vx| if (self.tty) |tty| vx.freeImage(tty, img.id);
+                gone.append(self.gpa, e.key_ptr.*) catch return;
+            },
+            // Still downloading: the task holds the key, so keep it.
+            .loading, .failed => {},
+        };
+        for (gone.items) |key| {
+            _ = self.images.remove(key);
+            self.gpa.free(key);
+        }
+    }
 
     /// Start downloading any of `urls` not already cached.
     pub fn fetchImages(self: *App, urls: []const []const u8) void {
@@ -1159,6 +1483,7 @@ pub const App = struct {
             .reacted => |job| self.onReacted(job),
             .choices_done => |res| self.onChoicesDone(res),
             .updated => |job| self.onUpdated(job),
+            .commented => |job| self.onCommented(job),
             .winsize => {}, // handled in main, which owns the screen
         }
     }
@@ -1264,6 +1589,8 @@ pub const App = struct {
             .filter => try self.onFilterKey(key),
             .react => try self.onReactKey(key),
             .pick => try self.onPickKey(key),
+            .reply => try self.onReplyKey(key),
+            .confirm => try self.onConfirmKey(key),
             .normal => {
                 // An error stays visible until the next key press.
                 if (self.status.kind == .err) self.status.kind = .none;
@@ -1362,6 +1689,10 @@ pub const App = struct {
             self.fullscreen = true;
         } else if (key.matches('e', .{})) {
             self.startReact();
+        } else if (key.matches('c', .{})) {
+            try self.startComment();
+        } else if (key.matches('R', .{})) {
+            self.startReply();
         } else if (key.matches('a', .{})) {
             try self.startPick(.assignee);
         } else if (key.matches('S', .{})) {
@@ -1462,6 +1793,12 @@ fn sourceEql(a: model.Source, b: model.Source) bool {
         .project => |id| b == .project and std.mem.eql(u8, id, b.project),
         .issue => |id| b == .issue and std.mem.eql(u8, id, b.issue),
     };
+}
+
+/// `s`, unless it's missing or empty.
+fn nonEmpty(s: ?[]const u8) ?[]const u8 {
+    const v = s orelse return null;
+    return if (v.len > 0) v else null;
 }
 
 fn lastLine(text: []const u8) ?[]const u8 {

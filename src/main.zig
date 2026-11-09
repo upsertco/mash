@@ -174,6 +174,16 @@ fn runTui(init: std.process.Init, client: *linear.Client, cfg: config.Config, op
                 else => try app.handle(ev),
             }
         }
+        // A comment to write: the editor gets the terminal until it quits.
+        if (app.editor_wanted) {
+            app.editor_wanted = false;
+            if (app.editorStart()) |argv| {
+                const ran = runEditor(io, &tty, &vx, &loop, argv);
+                app.forgetImages();
+                app.editorClosed(ran);
+            }
+        }
+
         _ = frame_arena.reset(.retain_capacity);
         const now: i64 = @intCast(@divFloor(std.Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s));
         const wanted = ui.draw(&app, vx.window(), frame_arena.allocator(), now);
@@ -181,6 +191,34 @@ fn runTui(init: std.process.Init, client: *linear.Client, cfg: config.Config, op
         try vx.render(writer);
         try writer.flush();
     }
+}
+
+/// Run the editor (`argv`) with the terminal to itself, then take the
+/// terminal back. Returns whether the editor exited cleanly.
+fn runEditor(io: std.Io, tty: *vaxis.Tty, vx: *vaxis.Vaxis, loop: *app_mod.Loop, argv: []const []const u8) !bool {
+    const writer = tty.writer();
+    // Stop reading keys: they're the editor's now. Stopping closes the event
+    // queue, so reopen it: results from background work (a refresh, say)
+    // still arrive while the editor is open.
+    loop.stop();
+    loop.queue.reopen();
+    // Back to the normal screen, and the terminal settings it started with.
+    try vx.resetState(writer);
+    try writer.flush();
+    std.posix.tcsetattr(tty.fd.handle, .FLUSH, tty.termios) catch {};
+    defer {
+        _ = vaxis.Tty.makeRaw(tty.fd.handle) catch {};
+        loop.start() catch {};
+        vx.enterAltScreen(writer) catch {};
+        vx.enableDetectedFeatures(writer) catch {};
+        vx.setMouseMode(writer, true) catch {};
+        writer.flush() catch {};
+        // The screen was the editor's: draw all of it again.
+        vx.queueRefresh();
+    }
+    var child = try std.process.spawn(io, .{ .argv = argv });
+    const term = try child.wait(io);
+    return term.success();
 }
 
 test {
@@ -200,6 +238,7 @@ test {
     _ = @import("emoji.zig");
     _ = @import("colors.zig");
     _ = @import("picker.zig");
+    _ = @import("draft.zig");
 }
 
 test "sample config parses" {

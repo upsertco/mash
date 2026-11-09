@@ -93,6 +93,12 @@ const react_mutation =
 
 const unreact_mutation = "mutation($id: String!) { reactionDelete(id: $id) { success } }";
 
+const comment_mutation =
+    \\mutation($issueId: String!, $body: String!, $parentId: String) {
+    \\  commentCreate(input: { issueId: $issueId, body: $body, parentId: $parentId }) { success }
+    \\}
+;
+
 /// The workspace's people, a page at a time.
 const users_fields = "users(first: 250, after: $after, filter: { active: { eq: true } }) " ++
     "{ pageInfo { hasNextPage endCursor } nodes { id name displayName } }";
@@ -775,6 +781,15 @@ pub const Client = struct {
         if (!data.reactionDelete.success) return refused(diag);
     }
 
+    /// Post a comment on an issue, or a reply in the thread `parent_id`
+    /// starts. Only retried when the first try never left: a retry after
+    /// Linear may have got it would post it twice.
+    pub fn comment(self: *Client, arena: std.mem.Allocator, issue_id: []const u8, body: []const u8, parent_id: ?[]const u8, diag: *Diagnostic) Error!void {
+        const res = try self.post(arena, comment_mutation, .{ .issueId = issue_id, .body = body, .parentId = parent_id }, .unsent_only, diag);
+        const data = try decode(struct { commentCreate: struct { success: bool } }, arena, res, diag);
+        if (!data.commentCreate.success) return refused(diag);
+    }
+
     /// A team's states and active members (team by id or key), and
     /// everyone else in the workspace to search.
     pub fn teamChoices(self: *Client, arena: std.mem.Allocator, team_id: []const u8, diag: *Diagnostic) Error!model.TeamChoices {
@@ -1143,4 +1158,82 @@ test "a retry after a dead connection doesn't pick up another dead one" {
     }
     thread.join();
     try testing.expectEqualStrings("{\"data\":{}}", try result);
+}
+
+/// A one-request fake Linear: saves the request body and answers with `reply`.
+const FakeLinear = struct {
+    server: std.Io.net.Server,
+    reply: []const u8,
+    request: std.ArrayList(u8) = .empty,
+
+    fn serve(self: *FakeLinear) void {
+        const io = testing.io;
+        const stream = self.server.accept(io) catch return;
+        defer stream.close(io);
+        var in_buf: [4096]u8 = undefined;
+        var out_buf: [4096]u8 = undefined;
+        var in = stream.reader(io, &in_buf);
+        var out = stream.writer(io, &out_buf);
+        var http_server = std.http.Server.init(&in.interface, &out.interface);
+        var req = http_server.receiveHead() catch return;
+        var body_buf: [4096]u8 = undefined;
+        const r = req.readerExpectNone(&body_buf);
+        const body = r.allocRemaining(testing.allocator, .limited(64 * 1024)) catch return;
+        defer testing.allocator.free(body);
+        self.request.appendSlice(testing.allocator, body) catch return;
+        req.respond(self.reply, .{ .keep_alive = false }) catch return;
+    }
+};
+
+test "a reply is posted to its thread" {
+    const io = testing.io;
+    var address = std.Io.net.IpAddress{ .ip4 = .loopback(0) };
+    var fake: FakeLinear = .{ .server = try address.listen(io, .{}), .reply = "{\"data\":{\"commentCreate\":{\"success\":true}}}" };
+    defer fake.server.deinit(io);
+    defer fake.request.deinit(testing.allocator);
+
+    var client = Client.init(testing.allocator, io, "");
+    defer client.deinit();
+    client.url = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}/graphql", .{fake.server.socket.address.getPort()});
+    defer testing.allocator.free(client.url);
+
+    const thread = try std.Thread.spawn(.{}, FakeLinear.serve, .{&fake});
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const result = client.comment(arena.allocator(), "issue-1", "Checked:\n\n- room 321", "c1", &diag);
+    thread.join();
+    try result;
+
+    const sent = try std.json.parseFromSliceLeaky(struct {
+        query: []const u8,
+        variables: struct { issueId: []const u8, body: []const u8, parentId: ?[]const u8 },
+    }, arena.allocator(), fake.request.items, .{});
+    try testing.expect(std.mem.indexOf(u8, sent.query, "commentCreate") != null);
+    try testing.expectEqualStrings("issue-1", sent.variables.issueId);
+    try testing.expectEqualStrings("Checked:\n\n- room 321", sent.variables.body);
+    try testing.expectEqualStrings("c1", sent.variables.parentId.?);
+}
+
+test "a comment Linear refuses is an error" {
+    const io = testing.io;
+    var address = std.Io.net.IpAddress{ .ip4 = .loopback(0) };
+    var fake: FakeLinear = .{ .server = try address.listen(io, .{}), .reply = "{\"data\":{\"commentCreate\":{\"success\":false}}}" };
+    defer fake.server.deinit(io);
+    defer fake.request.deinit(testing.allocator);
+
+    var client = Client.init(testing.allocator, io, "");
+    defer client.deinit();
+    client.url = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}/graphql", .{fake.server.socket.address.getPort()});
+    defer testing.allocator.free(client.url);
+
+    const thread = try std.Thread.spawn(.{}, FakeLinear.serve, .{&fake});
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const result = client.comment(arena.allocator(), "issue-1", "hi", null, &diag);
+    thread.join();
+    try testing.expectError(error.ApiError, result);
+    // A new comment sends no parent.
+    try testing.expect(std.mem.indexOf(u8, fake.request.items, "\"parentId\":null") != null);
 }

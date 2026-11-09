@@ -72,6 +72,7 @@ pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) []
         drawFooter(app, footer, frame);
         if (app.mode == .help) drawHelp(app, win);
         if (app.mode == .pick) drawPicker(app, win, frame);
+        if (app.mode == .confirm) drawConfirm(app, win, frame);
         return wanted;
     }
     const preview_w: u16 = if (app.show_preview and win.width >= 90) @max(36, win.width * 2 / 5) else 0;
@@ -95,7 +96,41 @@ pub fn draw(app: *App, win: Window, frame_arena: std.mem.Allocator, now: i64) []
     drawFooter(app, footer, frame);
     if (app.mode == .help) drawHelp(app, win);
     if (app.mode == .pick) drawPicker(app, win, frame);
+    if (app.mode == .confirm) drawConfirm(app, win, frame);
     return wanted;
+}
+
+/// The comment you wrote, in a box, while the footer asks whether to post
+/// it, edit it again, or keep it as a draft.
+fn drawConfirm(app: *App, win: Window, frame: Frame) void {
+    const c = app.compose orelse return;
+    const segs = frame.arena.dupe(vaxis.Segment, &.{.{ .text = app.confirmText() }}) catch return;
+    const width: u16 = @min(win.width -| 4, 84);
+    const text_w = width -| 4;
+    // As tall as the comment, up to what fits.
+    var measure = win.child(.{ .width = text_w });
+    measure.height = std.math.maxInt(u16) / 2;
+    const res = measure.print(segs, .{ .wrap = .word, .commit = false });
+    const rows: u16 = @max(1, if (res.col > 0) res.row + 1 else res.row);
+    const text_h = @min(rows, win.height -| 6);
+    const height = text_h + 2;
+    const outer = win.child(.{
+        .x_off = @intCast((win.width - width) / 2),
+        .y_off = @intCast((win.height -| height) / 2),
+        .width = width,
+        .height = height,
+    });
+    preview.cutImages(outer);
+    const box = outer.child(.{ .border = .{ .where = .all, .style = .{ .fg = accent } } });
+    box.fill(.{ .style = .{} });
+    const title = frame.fmt(" {s} on {s} ", .{ if (c.parent_id != null) "Reply" else "Comment", c.note.identifier });
+    _ = outer.printSegment(.{ .text = title, .style = .{ .fg = accent, .bold = true } }, .{ .col_offset = 2, .wrap = .none });
+
+    const body = box.child(.{ .x_off = 1, .width = text_w, .height = text_h });
+    _ = body.print(segs, .{ .wrap = .word });
+    // Too long to show it all: say how much is cut, on the bottom border.
+    if (rows > text_h)
+        _ = outer.printSegment(.{ .text = frame.fmt(" {d} more lines ", .{rows - text_h}), .style = dim }, .{ .row_offset = outer.height -| 1, .col_offset = 2, .wrap = .none });
 }
 
 const picker_rows = 6;
@@ -189,7 +224,7 @@ fn drawPreview(app: *App, issue: model.Issue, pane: Window, frame: Frame) []cons
         .graphics = app.graphics,
         .arena = frame.arena,
         .activity = app.activityFor(issue),
-        .react_target = if (app.mode == .react) app.react_target else null,
+        .react_target = if (app.mode == .react or app.mode == .reply) app.react_target else null,
     };
     var out = preview.draw(content, in);
 
@@ -200,7 +235,7 @@ fn drawPreview(app: *App, issue: model.Issue, pane: Window, frame: Frame) []cons
     const view_h = content.height -| out.pinned_rows;
     const max_scroll = out.total_rows -| view_h;
     var scroll = @min(app.preview_scroll, max_scroll);
-    if (app.mode == .react and app.react_follow) {
+    if ((app.mode == .react or app.mode == .reply) and app.react_follow) {
         app.react_follow = false;
         if (app.react_target < out.comments.len) {
             const c = out.comments[app.react_target];
@@ -450,6 +485,18 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
         hint(win, &col, frame, "esc", "cancel", key_style);
         return;
     }
+    if (app.mode == .reply) {
+        hint(win, &col, frame, "j/k", "pick a comment", key_style);
+        hint(win, &col, frame, "enter", "reply to it", key_style);
+        hint(win, &col, frame, "esc", "cancel", key_style);
+        return;
+    }
+    if (app.mode == .confirm) {
+        hint(win, &col, frame, "enter", "post", key_style);
+        hint(win, &col, frame, "e", "edit", key_style);
+        hint(win, &col, frame, "esc", "keep as draft", key_style);
+        return;
+    }
     if (app.mode == .react) {
         hint(win, &col, frame, "1-9", "react (yours again: take back)", key_style);
         hint(win, &col, frame, "←/→ enter", "pick", key_style);
@@ -473,6 +520,8 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
     if (app.fullscreen) {
         hint(win, &col, frame, "esc", "back to list", key_style);
         hint(win, &col, frame, "j/k", "scroll", key_style);
+        hint(win, &col, frame, "c", "comment", key_style);
+        hint(win, &col, frame, "R", "reply", key_style);
         hint(win, &col, frame, "e", "react", key_style);
         hint(win, &col, frame, "a", "assign", key_style);
         hint(win, &col, frame, "S", "status", key_style);
@@ -487,6 +536,7 @@ fn drawFooter(app: *App, win: Window, frame: Frame) void {
     hint(win, &col, frame, "r", if (loadingActive(app)) "refreshing…" else "refresh", key_style);
     hint(win, &col, frame, "p", "preview", key_style);
     hint(win, &col, frame, "enter", "full screen", key_style);
+    hint(win, &col, frame, "c", "comment", key_style);
     if (app.preview_area != null) hint(win, &col, frame, "e", "react", key_style);
     hint(win, &col, frame, "?", "help", key_style);
 }
@@ -509,6 +559,8 @@ fn drawHelp(app: *App, win: Window) void {
         .{ "p", "toggle preview" },
         .{ "enter", "full-screen preview (j/k scroll, esc back)" },
         .{ "e", "react to a comment (j/k pick it, 1-9 emoji)" },
+        .{ "c", "comment (opens your editor)" },
+        .{ "R", "reply to a comment (j/k pick it)" },
         .{ "a", "assign (starts on you; type to narrow)" },
         .{ "S", "change status (type to narrow)" },
         .{ "r", "refresh this tab" },
