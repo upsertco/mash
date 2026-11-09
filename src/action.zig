@@ -5,12 +5,95 @@ const std = @import("std");
 const model = @import("model.zig");
 const Issue = model.Issue;
 
+/// A field the user is asked to pick when the action runs.
+pub const Ask = enum { status, team, labels, assignee };
+
+pub const Priority = enum { none, urgent, high, medium, low };
+
+/// Linear's numeric priority for `p`.
+pub fn linearValue(p: Priority) u8 {
+    return switch (p) {
+        .none => 0,
+        .urgent => 1,
+        .high => 2,
+        .medium => 3,
+        .low => 4,
+    };
+}
+
+/// One thing an action does: change the issue in Linear, or run a command.
+pub const Step = union(enum) {
+    status: []const u8,
+    team: []const u8,
+    add_labels: []const []const u8,
+    remove_labels: []const []const u8,
+    /// "me" or a person's name.
+    assign: []const u8,
+    unassign,
+    priority: Priority,
+    /// A command template, rendered like `Action.command`.
+    run: []const u8,
+    ask: Ask,
+
+    /// Whether this step changes the issue in Linear (everything but `run`).
+    fn isLinear(self: Step) bool {
+        return self != .run;
+    }
+};
+
 pub const Action = struct {
     name: []const u8,
     /// A single character, e.g. "w".
     key: []const u8,
-    command: []const u8,
+    steps: []const Step = &.{},
+    /// Legacy form: the same as a single `.{ .run = command }` step.
+    command: []const u8 = "",
+    /// null means ask for confirmation exactly when a step changes Linear.
+    confirm: ?bool = null,
+
+    /// The steps to run: `steps`, or the legacy command as one `run` step.
+    /// `buf` holds that step and must outlive the returned slice.
+    pub fn allSteps(self: Action, buf: *[1]Step) []const Step {
+        if (self.steps.len > 0) return self.steps;
+        if (self.command.len == 0) return buf[0..0];
+        buf[0] = .{ .run = self.command };
+        return buf[0..1];
+    }
+
+    pub fn hasLinearStep(self: Action) bool {
+        for (self.steps) |s| if (s.isLinear()) return true;
+        return false;
+    }
+
+    pub fn confirms(self: Action) bool {
+        return self.confirm orelse self.hasLinearStep();
+    }
 };
+
+/// One-line summary of `steps` for the action menu, allocated in `arena`.
+pub fn describe(arena: std.mem.Allocator, steps: []const Step) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    for (steps, 0..) |s, i| {
+        if (i > 0) try out.writer.writeAll(", ");
+        switch (s) {
+            .status, .team, .assign => |v| try out.writer.print("→ {s}", .{v}),
+            .add_labels => |ls| try writeLabels(&out.writer, "+ ", ls),
+            .remove_labels => |ls| try writeLabels(&out.writer, "− ", ls),
+            .unassign => try out.writer.writeAll("unassign"),
+            .priority => |p| try out.writer.print("priority {s}", .{@tagName(p)}),
+            .run => |c| try out.writer.writeAll(c),
+            .ask => |a| try out.writer.print("{s}…", .{@tagName(a)}),
+        }
+    }
+    return out.toOwnedSlice();
+}
+
+fn writeLabels(w: *std.Io.Writer, sign: []const u8, labels: []const []const u8) !void {
+    for (labels, 0..) |l, i| {
+        if (i > 0) try w.writeAll(", ");
+        try w.print("{s}{s}", .{ sign, l });
+    }
+}
 
 /// Placeholder names usable as `{{name}}`, paired with the env var each one
 /// is also exported as.
@@ -155,4 +238,43 @@ test "putIssueEnv exports every field" {
     try testing.expectEqualStrings("PMS-1", env.get("LINEAR_ISSUE_ID").?);
     try testing.expectEqualStrings("drew/pms-1-fix", env.get("LINEAR_ISSUE_BRANCH").?);
     try testing.expectEqualStrings("", env.get("LINEAR_ISSUE_PROJECT").?);
+}
+
+test "a legacy command is one run step" {
+    var buf: [1]Step = undefined;
+    const a: Action = .{ .name = "t", .key = "t", .command = "echo {{id}}" };
+    const steps = a.allSteps(&buf);
+    try testing.expectEqual(@as(usize, 1), steps.len);
+    try testing.expectEqualStrings("echo {{id}}", steps[0].run);
+    try testing.expect(!a.hasLinearStep());
+    try testing.expect(!a.confirms());
+}
+
+test "confirm follows Linear steps unless set" {
+    const steps = [_]Step{.{ .status = "Blocked" }};
+    const a: Action = .{ .name = "t", .key = "t", .steps = &steps };
+    try testing.expect(a.confirms());
+    const b: Action = .{ .name = "t", .key = "t", .steps = &steps, .confirm = false };
+    try testing.expect(!b.confirms());
+}
+
+test "describe names each step" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("team…, + Misrouted", try describe(a, &.{
+        .{ .ask = .team }, .{ .add_labels = &.{"Misrouted"} },
+    }));
+    try testing.expectEqualStrings("→ Blocked, + Blocked: Other", try describe(a, &.{
+        .{ .status = "Blocked" }, .{ .add_labels = &.{"Blocked: Other"} },
+    }));
+    try testing.expectEqualStrings("rex do start_triage", try describe(a, &.{.{ .run = "rex do start_triage" }}));
+    try testing.expectEqualStrings("unassign", try describe(a, &.{.unassign}));
+    try testing.expectEqualStrings("priority high", try describe(a, &.{.{ .priority = .high }}));
+    try testing.expectEqualStrings("− Bug", try describe(a, &.{.{ .remove_labels = &.{"Bug"} }}));
+}
+
+test "priority maps to Linear's numbers" {
+    try testing.expectEqual(@as(u8, 0), linearValue(.none));
+    try testing.expectEqual(@as(u8, 4), linearValue(.low));
 }
