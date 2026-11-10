@@ -1,0 +1,128 @@
+package linear
+
+import "strconv"
+
+// The query strings are tested against the live API and known to pass
+// Linear's validation and query-complexity limit; change them with care.
+
+// nodeFields is everything we read from one issue.
+const nodeFields = `id identifier title url branchName priority description
+slaBreachesAt updatedAt createdAt
+assignee { id displayName }
+state { id name type color }
+team { id key }
+project { name }
+projectMilestone { name sortOrder }
+cycle { number name }`
+
+// issueFields is one page of an issue connection.
+const issueFields = "pageInfo { hasNextPage endCursor } nodes {" + nodeFields + "}"
+
+const openStates = `filter: { state: { type: { nin: ["completed", "canceled", "duplicate"] } } }`
+
+const favoritesQuery = `query {
+  favorites(first: 100) {
+    nodes {
+      type sortOrder
+      customView { id name modelName }
+      project { id name }
+    }
+  }
+}`
+
+var pageSizeText = strconv.Itoa(pageSize)
+
+var myIssuesQuery = "query($after: String) { viewer { assignedIssues(first: " + pageSizeText +
+	", after: $after, orderBy: updatedAt, " + openStates + ") {" + issueFields + "} } }"
+
+var viewQuery = "query($id: String!, $after: String) { customView(id: $id) { name issues(first: " +
+	pageSizeText + ", after: $after) {" + issueFields + "} } }"
+
+var projectQuery = "query($id: String!, $after: String) { project(id: $id) { name issues(first: " +
+	pageSizeText + ", after: $after, " + openStates + ") {" + issueFields + "} } }"
+
+// issueQuery: `issue(id:)` takes the uuid or the identifier (`PMS-123`).
+const issueQuery = "query($id: String!) { issue(id: $id) {" + nodeFields + "} }"
+
+// activityQuery is the status changes and comments on one issue. History
+// holds every kind of change; only the ones with a state on both sides are
+// status changes.
+const activityQuery = `query($id: String!) {
+  viewer { id }
+  issue(id: $id) {
+    history(first: 100) { nodes {
+      createdAt actor { displayName } botActor { name }
+      fromState { name type color } toState { name type color }
+    } }
+    comments(first: 100) { nodes {
+      id body createdAt parent { id }
+      user { displayName } botActor { name } externalUser { name }
+      reactions { id emoji user { id } }
+    } }
+  }
+}`
+
+const reactMutation = `mutation($commentId: String!, $emoji: String!) {
+  reactionCreate(input: { commentId: $commentId, emoji: $emoji }) { success }
+}`
+
+const unreactMutation = "mutation($id: String!) { reactionDelete(id: $id) { success } }"
+
+const commentMutation = `mutation($issueId: String!, $body: String!, $parentId: String) {
+  commentCreate(input: { issueId: $issueId, body: $body, parentId: $parentId }) { success }
+}`
+
+// usersFields is the workspace's people, a page at a time.
+const usersFields = "users(first: 250, after: $after, filter: { active: { eq: true } }) " +
+	"{ pageInfo { hasNextPage endCursor } nodes { id name displayName } }"
+
+// choicesQuery is what the assign and status pickers offer for one team,
+// with the first page of everyone else (more come from usersQuery).
+const choicesQuery = `query($id: String!, $after: String) {
+  viewer { id }
+  team(id: $id) {
+    states(first: 100) { nodes { id name type color position } }
+    members(first: 250) { nodes { id name displayName active } }
+  }` + "  " + usersFields + "\n}"
+
+const usersQuery = "query($after: String) {" + usersFields + "}"
+
+// maxUsers: past this many people (or labels), stop asking for more. A few
+// hundred is typical.
+const maxUsers = 2000
+
+// assignMutation: a null `$assigneeId` unassigns.
+const assignMutation = `mutation($id: String!, $assigneeId: String) {
+  issueUpdate(id: $id, input: { assigneeId: $assigneeId }) { success }
+}`
+
+const moveMutation = `mutation($id: String!, $stateId: String!) {
+  issueUpdate(id: $id, input: { stateId: $stateId }) { success }
+}`
+
+const labelFields = "nodes { id name isGroup team { id } parent { id } }"
+
+// labelsQuery is a team's labels plus the workspace's (those with no team).
+// Its own request, so the choices query stays under Linear's complexity
+// limit.
+const labelsQuery = `query($id: ID, $after: String) {
+  issueLabels(first: 250, after: $after, filter: { or: [ { team: { id: { eq: $id } } }, { team: { null: true } } ] }) {
+    pageInfo { hasNextPage endCursor }` + "    " + labelFields + "\n  }\n}"
+
+const teamsQuery = "query { teams(first: 250) { pageInfo { hasNextPage } nodes { id key name } } }"
+
+// issueNowQuery is what a run needs of the issue as it is now. An issue has
+// far fewer than 250 labels, so one page is all of them.
+const issueNowQuery = `query($id: String!) {
+  issue(id: $id) {
+    team { id key }
+    state { id name type }
+    assignee { id }
+    priority` + "\n    labels(first: 250) { " + labelFields + " }\n    cycle { id }\n  }\n}"
+
+const applyMutation = `mutation($id: String!, $input: IssueUpdateInput!) {
+  issueUpdate(id: $id, input: $input) {
+    success
+    issue { identifier url branchName team { key } state { name } }
+  }
+}`

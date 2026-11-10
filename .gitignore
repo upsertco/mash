@@ -1,4 +1,2 @@
-.zig-cache/
-zig-out/
+/ltui
 .superpowers/
-zig-pkg/

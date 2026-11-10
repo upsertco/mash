@@ -1,0 +1,133 @@
+# ltui config. Copy to ~/.config/linear-tui/config.toml and edit.
+# Every setting is optional; delete what you don't need.
+#
+# TOML puts every key written after a [[section]] header into that section,
+# so plain settings (name = value) go at the top, before the first [[...]].
+#
+# Actions run with /bin/sh in the background. ltui stays open, and never
+# moves focus itself; pass your terminal's own focus flag if you want that.
+#
+# Placeholders: {{id}} {{uuid}} {{title}} {{branch}} {{url}} {{team}}
+# {{project}} {{status}}. Each one is shell-quoted for you, so write
+#     git switch {{branch}}        not        git switch "{{branch}}"
+# The same values are exported as LINEAR_ISSUE_ID, LINEAR_ISSUE_BRANCH, ...
+# which is handier inside a nested command string.
+#
+# ltui waits for the command's output to close before reporting ✓/✗.
+# If you start something long-running with `&`, redirect its output
+# (`cmd >/dev/null 2>&1 &`) or the action will show as running until it ends.
+
+# Open the action menu with space and type to search it (fuzzy: "blk"
+# finds "blocked"); enter runs the one highlighted.
+#
+# Built-in action slugs, for keybindings:
+#     assign  status  comment  reply  react
+# Default actions, which you can replace (give yours the same slug) or
+# turn off:
+#     open  copy-id  copy-branch
+# disable_defaults = ["copy-branch"]
+
+# Drop a default key binding (see [[keybindings]] below).
+# unbind = ["c"]
+
+# Put these tabs first, in this order (by name or id).
+# order = ["My Issues", "Unblocked Triage"]
+
+# Hide tabs (by name or id), e.g. a favorite you don't want here.
+# hide = ["Blocked Triage"]
+
+# Refresh the tab you're looking at every this many seconds (0 = off).
+# Switching tabs or pressing r refreshes right away and restarts the wait.
+# refresh_seconds = 120
+
+# The preview pane starts closed. Set this to true to open it at startup.
+# p opens and closes it either way.
+# show_preview = true
+
+# Emoji offered when you react to a comment: press e in the preview,
+# j/k to pick the comment, then 1-9 (pressing it again takes it back).
+# Use names like "+1" and "tada", or paste the emoji. Up to nine.
+# reactions = ["+1", "heart", "tada", "eyes", "rocket", "white_check_mark"]
+
+# show_my_issues = true
+
+# An action has a slug (lowercase words joined by dashes, like
+# "copy-branch") and a list of steps (or a single command). Each step is a
+# table with one key. Steps that change the issue in Linear:
+#     { status = "Done" }           { team = "Platform" }
+#     { add_labels = ["Bug"] }      { remove_labels = ["Triage"] }
+#     { assign = "me" }             { unassign = true }
+#     { priority = "urgent" }       ("none" "urgent" "high" "medium" "low")
+#     { ask = "team" }              pick it when the action runs
+#                                   ("status" "team" "labels" "assignee")
+# and a step that runs a shell command, with the placeholders above:
+#     { run = "open {{url}}" }
+# Actions that change Linear show a summary and ask first; on an action,
+# set confirm = false to skip that, or true to always ask.
+
+# Ask for a team, move the ticket there, and label it.
+# [[actions]]
+# slug = "misrouted"
+# steps = [{ ask = "team" }, { add_labels = ["Misrouted"] }]
+
+# Mark the ticket blocked, without a summary first. A name that only
+# partly matches (say "Blocked" for "Blocked In Progress") still
+# shows one, so you can check it before anything is sent.
+# [[actions]]
+# slug = "blocked"
+# confirm = false
+# steps = [{ status = "Blocked" }, { add_labels = ["Blocked: Other"] }]
+
+# Assign the ticket to you, then open a cmux workspace with Claude
+# triaging it.
+# [[actions]]
+# slug = "triage"
+# confirm = false
+# steps = [
+#     { assign = "me" },
+#     { run = "cmux workspace create --name {{id}} --cwd ~/Code/canary --command \"claude 'Triage Linear ticket $LINEAR_ISSUE_ID'\"" },
+# ]
+
+# A single shell command still works: command is one run step.
+# [[actions]]
+# slug = "worktree"
+# command = "cmux workspace create --name {{id}} --cwd ~/Code/canary --focus true --command \"wt switch --create $LINEAR_ISSUE_BRANCH -x claude\""
+
+# Keys that run an action (by slug) straight from the list, without the
+# menu. Defaults: a = assign, S = status, c = comment,
+# R = reply, e = react.
+# Your bindings are added to these; binding a key that already has a
+# default replaces it. Write a key as "t" or "ctrl+t". ltui's own keys
+# (j k h l g G [ ] 1-9 / s p r ? q space, ctrl+c/d/u) can't be bound.
+# [[keybindings]]
+# key = "ctrl+b"
+# action = "blocked"
+#
+# [[keybindings]]
+# key = "t"
+# action = "triage"
+
+# Tabs for views or projects that aren't in your Linear favorites.
+# Use the id, the slug, or just paste the URL.
+# [[tabs]]
+# view = "https://linear.app/acme/view/my-view-1a2b3c4d5e6f"
+#
+# [[tabs]]
+# project = "https://linear.app/acme/project/big-launch-0a1b2c3d4e5f"
+# label = "Launch"
+
+# Columns per tab, left to right. "*" sets the default for every tab;
+# a rule naming a tab wins over it. The title stretches to fill.
+# Available: "id" "title" "status" "priority" "sla" "age" "updated"
+#            "project" "milestone" "team" "cycle" "assignee"
+# Default: ["id", "status", "title", "priority"]
+# [[columns]]
+# tab = "Unblocked Triage"
+# show = ["id", "title", "sla", "age", "status", "priority"]
+
+# How a tab is sorted when it opens (s cycles through the sorts). Project
+# tabs otherwise start grouped by milestone; everything else in Linear's
+# order. Sorts: "linear" "sla" "milestone" "priority" "updated"
+# [[sort]]
+# tab = "Unblocked Triage"
+# by = "sla"

@@ -1,0 +1,337 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/delianides/linear-tui/internal/columns"
+	"github.com/delianides/linear-tui/internal/draft"
+	"github.com/delianides/linear-tui/internal/model"
+)
+
+// maxCommentFile is the most of the edited file read back.
+const maxCommentFile = 1024 * 1024
+
+// startComment (c) writes a new comment on the selected issue.
+func (m *Model) startComment() {
+	if m.activeTab() == nil {
+		return
+	}
+	issue, ok := m.selected()
+	if !ok {
+		m.setStatus(statusErr, "no issue selected")
+		return
+	}
+	m.beginCompose(issue, -1)
+}
+
+// startReply (R) picks a comment to reply to, starting with the one you're
+// reading.
+func (m *Model) startReply() {
+	if m.activeTab() == nil {
+		return
+	}
+	issue, ok := m.selected()
+	if !ok {
+		m.setStatus(statusErr, "no issue selected")
+		return
+	}
+	// Comments live in the preview, so make sure there is one.
+	if m.preview.area == nil {
+		m.fullscreen = true
+	}
+	a := m.readyActivity(issue.UUID)
+	if a == nil {
+		m.setStatus(statusInfo, "activity is still loading; try again in a moment")
+		return
+	}
+	n := a.CommentCount()
+	if n == 0 {
+		m.setStatus(statusInfo, "no comments to reply to; c writes a new one")
+		return
+	}
+	m.reactTarget = m.commentOnScreen(issue.UUID, n)
+	m.reactFollow = true
+	m.mode = modeReply
+}
+
+func (m *Model) onReplyKey(msg tea.KeyPressMsg) {
+	switch {
+	case is(msg, "esc", "q", "R"):
+		m.mode = modeNormal
+	case is(msg, "j", "down"):
+		m.moveReactTarget(1)
+	case is(msg, "k", "up"):
+		m.moveReactTarget(-1)
+	case is(msg, "enter"):
+		m.mode = modeNormal
+		if issue, ok := m.selected(); ok {
+			m.beginCompose(issue, m.reactTarget)
+		}
+	}
+}
+
+// beginCompose gets ready to write on issue: a new comment (replyTo < 0),
+// or a reply to its replyTo'th comment. Then the editor opens.
+func (m *Model) beginCompose(issue model.Issue, replyTo int) {
+	if m.editing {
+		return // the last c's editor hasn't opened yet
+	}
+	if m.commenting {
+		m.setStatus(statusInfo, "still posting the last comment")
+		return
+	}
+	c := &compose{
+		key:       issue.UUID,
+		uuid:      issue.UUID,
+		updatedAt: issue.UpdatedAt,
+		note:      draft.Note{Identifier: issue.Identifier, Title: issue.Title},
+	}
+	if replyTo >= 0 {
+		act := m.readyActivity(issue.UUID)
+		if act == nil {
+			m.setStatus(statusInfo, "activity is still loading; try again in a moment")
+			return
+		}
+		// The comment answered, and the one that starts its thread.
+		e := act.CommentEntry(replyTo)
+		thread := act.ThreadStart(replyTo)
+		if e == nil || thread == nil {
+			return
+		}
+		ago := columns.Ago(e.At, m.now())
+		if ago != "" {
+			ago += " ago"
+		}
+		c.note.ReplyTo = &draft.ReplyTo{Author: e.Actor, Ago: ago, Body: e.Comment.Body}
+		c.parentID = thread.ID
+		c.key = issue.UUID + "/" + thread.ID
+	}
+	m.closeCompose()
+	m.compose = c
+	m.openEditor()
+}
+
+func (m *Model) closeCompose() {
+	m.compose = nil
+	if m.mode == modeConfirm {
+		m.mode = modeNormal
+	}
+}
+
+// env is an environment variable, "" when unset.
+func (m *Model) env(name string) string { return m.getenv(name) }
+
+// openEditor writes the draft to a file and hands the terminal to the
+// editor on it; editorClosed carries on once it quits.
+func (m *Model) openEditor() {
+	c := m.compose
+	if c == nil || m.editing {
+		return
+	}
+	dir := strings.TrimRight(m.env("TMPDIR"), "/")
+	if dir == "" {
+		dir = "/tmp"
+	}
+	c.path = fmt.Sprintf("%s/ltui-%s-%d.md", dir, c.note.Identifier, m.now().UnixNano())
+	text := draft.Template(m.drafts[c.key], c.note)
+	if err := writeNew(c.path, text); err != nil {
+		m.setStatus(statusErr, "couldn't write the comment to a file: "+err.Error())
+		m.closeCompose()
+		return
+	}
+	// Through the shell, so an editor setting with arguments ("code -w") works.
+	editor := m.env("VISUAL")
+	if editor == "" {
+		editor = m.env("EDITOR")
+	}
+	if editor == "" {
+		editor = "vi"
+	}
+	cmd := &editorCommand{Cmd: exec.Command("/bin/sh", "-c", editor+` "$1"`, "ltui", c.path)}
+	path := c.path
+	m.spawn(m.exec(cmd, func(err error) tea.Msg {
+		// Bubble Tea passes on its own error from taking the terminal back
+		// even when the editor exited cleanly; what the editor did is what
+		// counts. Its err stands only when the editor never ran.
+		if cmd.ran {
+			err = cmd.err
+		}
+		return editorClosedMsg{path: path, err: err}
+	}))
+	m.editing = true
+}
+
+// editorCommand runs the editor for tea.Exec, remembering how the editor
+// itself ended.
+type editorCommand struct {
+	*exec.Cmd
+	ran bool
+	err error
+}
+
+func (c *editorCommand) Run() error {
+	c.ran = true
+	c.err = c.Cmd.Run()
+	return c.err
+}
+
+// The editor gets the terminal, unless set otherwise.
+func (c *editorCommand) SetStdin(r io.Reader) {
+	if c.Stdin == nil {
+		c.Stdin = r
+	}
+}
+
+func (c *editorCommand) SetStdout(w io.Writer) {
+	if c.Stdout == nil {
+		c.Stdout = w
+	}
+}
+
+func (c *editorCommand) SetStderr(w io.Writer) {
+	if c.Stderr == nil {
+		c.Stderr = w
+	}
+}
+
+// writeNew writes a file that mustn't exist yet.
+func writeNew(path, text string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(text); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// editorClosed shows what you wrote to confirm, or drops it when it's
+// empty. err is nil when the editor exited cleanly. A close for any file
+// but the current compose's is ignored.
+func (m *Model) editorClosed(path string, err error) {
+	// The terminal forgot the pictures while the editor had the screen.
+	m.retransmitImages()
+	c := m.compose
+	if c == nil || path != c.path {
+		return
+	}
+	m.editing = false
+	defer os.Remove(c.path)
+	if err != nil {
+		// Like `:cq` in vim: quitting with an error leaves things as they were.
+		if _, exited := errors.AsType[*exec.ExitError](err); exited {
+			m.setStatus(statusInfo, "the editor quit with an error, so nothing changed")
+		} else {
+			m.setStatus(statusErr, "couldn't open your editor: "+err.Error())
+		}
+		m.closeCompose()
+		return
+	}
+	text, err := readLimited(c.path, maxCommentFile)
+	if err != nil {
+		m.setStatus(statusErr, "couldn't read the comment back: "+err.Error())
+		m.closeCompose()
+		return
+	}
+	body := draft.Extract(text)
+	if body == "" {
+		delete(m.drafts, c.key)
+		m.setStatus(statusInfo, "nothing written, so nothing posted")
+		m.closeCompose()
+		return
+	}
+	m.drafts[c.key] = body
+	m.mode = modeConfirm
+}
+
+func readLimited(path string, limit int64) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return "", err
+	}
+	if int64(len(b)) > limit {
+		return "", fmt.Errorf("it's over %d bytes", limit)
+	}
+	return string(b), nil
+}
+
+// confirmText is the text waiting to be posted, while its box is open.
+func (m *Model) confirmText() string {
+	if m.compose == nil {
+		return ""
+	}
+	return m.drafts[m.compose.key]
+}
+
+func (m *Model) onConfirmKey(msg tea.KeyPressMsg) {
+	switch {
+	case is(msg, "enter"):
+		m.postComment()
+	case is(msg, "e"):
+		m.mode = modeNormal
+		m.openEditor()
+	case is(msg, "esc", "q"):
+		reply := m.compose != nil && m.compose.parentID != ""
+		m.closeCompose()
+		if reply {
+			m.setStatus(statusInfo, "draft kept; R on that thread opens it again")
+		} else {
+			m.setStatus(statusInfo, "draft kept; c opens it again")
+		}
+	}
+}
+
+func (m *Model) postComment() {
+	c := m.compose
+	if c == nil {
+		return
+	}
+	body, ok := m.drafts[c.key]
+	if !ok {
+		m.closeCompose()
+		return
+	}
+	job := commentedMsg{key: c.key, uuid: c.uuid, updatedAt: c.updatedAt, identifier: c.note.Identifier, parentID: c.parentID}
+	ctx, client := m.ctx, m.client
+	m.spawn(func() tea.Msg {
+		job.err = client.Comment(ctx, job.uuid, body, job.parentID)
+		return job
+	})
+	m.commenting = true
+	m.closeCompose()
+	m.setStatus(statusInfo, fmt.Sprintf("posting on %s…", job.identifier))
+}
+
+func (m *Model) onCommented(msg commentedMsg) {
+	m.commenting = false
+	reply := msg.parentID != ""
+	if msg.err != nil {
+		again := "c"
+		if reply {
+			again = "R on that thread"
+		}
+		m.setStatus(statusErr, fmt.Sprintf("couldn't post on %s: %s (draft kept; %s to try again)", msg.identifier, msg.err, again))
+		return
+	}
+	delete(m.drafts, msg.key)
+	verb := "Commented"
+	if reply {
+		verb = "Replied"
+	}
+	m.setStatus(statusOK, fmt.Sprintf("%s on %s", verb, msg.identifier))
+	m.loadActivity(msg.uuid, msg.updatedAt)
+}

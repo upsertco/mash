@@ -1,0 +1,82 @@
+# ltui config. Copy to ~/.config/linear-tui/config.toml and edit.
+# Every setting is optional; delete what you don't need.
+#
+# TOML puts every key written after a [[section]] header into that section,
+# so plain settings (name = value) go at the top, before the first [[...]].
+#
+# Actions run with /bin/sh in the background. ltui stays open, and never
+# moves focus itself; pass your terminal's own focus flag if you want that.
+#
+# Placeholders: {{id}} {{uuid}} {{title}} {{branch}} {{url}} {{team}}
+# {{project}} {{status}}. Each one is shell-quoted for you, so write
+#     git switch {{branch}}        not        git switch "{{branch}}"
+# The same values are exported as LINEAR_ISSUE_ID, LINEAR_ISSUE_BRANCH, ...
+# which is handier inside a nested command string.
+#
+# ltui waits for the command's output to close before reporting ✓/✗.
+# If you start something long-running with `&`, redirect its output
+# (`cmd >/dev/null 2>&1 &`) or the action will show as running until it ends.
+
+# Put these tabs first, in this order (by name or id).
+order = ["My Issues", "Unblocked Triage"]
+
+# Hide tabs (by name or id), e.g. a favorite you don't want here.
+# hide = ["Blocked Triage"]
+
+# Default actions: "open", "copy-id", "copy-branch". Replace one by
+# giving your action the same slug, or turn it off:
+# disable_defaults = ["copy-branch"]
+
+# Refresh the tab you're looking at every this many seconds (0 = off).
+# Switching tabs or pressing r refreshes right away and restarts the wait.
+# refresh_seconds = 120
+
+# The preview pane starts closed. Set this to true to open it at startup.
+# p opens and closes it either way.
+# show_preview = true
+
+# show_my_issues = true
+
+# New cmux workspace in your repo: wt creates a worktree for the
+# ticket's branch and starts Claude in it.
+# [[actions]]
+# slug = "worktree"
+# command = "cmux workspace create --name {{id}} --cwd ~/Code/canary --focus true --command \"wt switch --create $LINEAR_ISSUE_BRANCH -x claude\""
+
+# New cmux workspace with Claude triaging the ticket.
+[[actions]]
+slug = "triage"
+command = "rex do start_triage issue={{id}} title={{title}}"
+
+# Ask for a team, move the ticket there, and label it Misrouted.
+# Shows a summary first (status, old-team labels, cycle).
+[[actions]]
+slug = "misrouted"
+steps = [{ ask = "team" }, { add_labels = ["Misrouted"] }]
+
+# Mark the ticket blocked. No summary when the names match exactly
+# (PMS has a "Blocked" status); a partial match, like "Blocked INT"
+# on another team, still shows one first.
+[[actions]]
+slug = "blocked"
+confirm = false
+steps = [{ status = "Blocked" }, { add_labels = ["Blocked: Other"] }]
+
+# Keys that run an action (by slug) straight from the list. Added to
+# the defaults: a assign, S status, c comment, R reply, e react.
+[[keybindings]]
+key = "t"
+action = "triage"
+
+# Tabs for views or projects that aren't in your Linear favorites.
+# Use the id, the slug, or just paste the URL.
+# [[tabs]]
+# view = "https://linear.app/acme/view/my-view-1a2b3c4d5e6f"
+#
+# [[tabs]]
+# project = "https://linear.app/acme/project/big-launch-0a1b2c3d4e5f"
+# label = "Launch"
+
+[[columns]]
+tab = "Unblocked Triage"
+show = ["id", "status", "title", "assignee", "sla", "age", "priority"]
