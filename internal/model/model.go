@@ -74,6 +74,15 @@ type Issue struct {
 	AssigneeID string
 }
 
+// IssueRef is an issue as a reference to it shows: what the comment
+// box's issue list offers.
+type IssueRef struct {
+	Identifier string
+	Title      string
+	StateType  StateType
+	StateColor *RGB
+}
+
 // State is a workflow state a team offers.
 type State struct {
 	ID       string
@@ -90,6 +99,8 @@ type Person struct {
 	Name string
 	// The short name the list shows ("ada").
 	DisplayName string
+	// An agent or integration acting as a user (Linear's "app" users).
+	App bool
 }
 
 // TeamChoices is a team's workflow states and people: what the status and
@@ -314,6 +325,9 @@ type StatusChange struct {
 
 type Comment struct {
 	ID string
+	// The person who wrote it; "" for an agent, an integration or someone
+	// outside the workspace.
+	AuthorID string
 	// Markdown.
 	Body string
 	// Answers the comment above it in a thread (drawn indented).

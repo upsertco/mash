@@ -17,6 +17,7 @@ type Client interface {
 	React(ctx context.Context, commentID, emojiName string) error
 	Unreact(ctx context.Context, reactionID string) error
 	Comment(ctx context.Context, issueID, body, parentID string) error
+	SearchIssues(ctx context.Context, term string) ([]model.IssueRef, error)
 	TeamChoices(ctx context.Context, teamID string) (model.TeamChoices, error)
 	Teams(ctx context.Context) ([]model.Team, error)
 	IssueNow(ctx context.Context, issueID string) (model.IssueNow, error)
@@ -145,5 +146,19 @@ type imageSentMsg struct{ url string }
 // cleanly. path is the file it had open, which ties it to its compose.
 type editorClosedMsg struct {
 	path string
+	err  error
+}
+
+// searchDueMsg: typing paused on an issue reference; search for it unless
+// a newer search has started since. See compose.searchID.
+type searchDueMsg struct {
+	id   int
+	term string
+}
+
+// searchDoneMsg is Linear's answer to an issue search.
+type searchDoneMsg struct {
+	term string
+	refs []model.IssueRef
 	err  error
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/delianides/linear-tui/internal/columns"
 	"github.com/delianides/linear-tui/internal/draft"
+	"github.com/delianides/linear-tui/internal/mention"
 	"github.com/delianides/linear-tui/internal/model"
 )
 
@@ -77,11 +78,13 @@ func (m *Model) onReplyKey(msg tea.KeyPressMsg) {
 	}
 }
 
-// beginCompose gets ready to write on issue: a new comment (replyTo < 0),
-// or a reply to its replyTo'th comment. Then the editor opens.
+// beginCompose opens the comment box on issue: a new comment (replyTo <
+// 0), or a reply to its replyTo'th comment, which shows above the text.
+// What you wrote last time is back; a reply starts by mentioning who
+// you're answering.
 func (m *Model) beginCompose(issue model.Issue, replyTo int) {
 	if m.editing {
-		return // the last c's editor hasn't opened yet
+		return // the editor hasn't closed yet
 	}
 	if m.commenting {
 		m.setStatus(statusInfo, "still posting the last comment")
@@ -92,7 +95,14 @@ func (m *Model) beginCompose(issue model.Issue, replyTo int) {
 		uuid:      issue.UUID,
 		updatedAt: issue.UpdatedAt,
 		note:      draft.Note{Identifier: issue.Identifier, Title: issue.Title},
+		teamID:    issue.TeamID,
+		teamKey:   teamKey(issue.Identifier),
+		assignee:  issue.Assignee,
+		org:       mention.Org(issue.URL),
+		handles:   map[string]string{},
+		searched:  map[string]*searchResult{},
 	}
+	placeholder := "Write a comment…"
 	if replyTo >= 0 {
 		act := m.readyActivity(issue.UUID)
 		if act == nil {
@@ -112,15 +122,38 @@ func (m *Model) beginCompose(issue model.Issue, replyTo int) {
 		c.note.ReplyTo = &draft.ReplyTo{Author: e.Actor, Ago: ago, Body: e.Comment.Body}
 		c.parentID = thread.ID
 		c.key = issue.UUID + "/" + thread.ID
+		placeholder = "Write a reply…"
+		// A person, and not you: mention them, so they hear about it.
+		if id := e.Comment.AuthorID; id != "" && id != act.ViewerID && e.Actor != "" {
+			c.prefill = "@" + e.Actor + " "
+			c.handles[strings.ToLower(e.Actor)] = e.Actor
+		}
+	}
+	text, ok := m.drafts[c.key]
+	if !ok {
+		text = c.prefill
 	}
 	m.closeCompose()
+	c.area = newCommentArea(placeholder)
 	m.compose = c
-	m.openEditor()
+	m.mode = modeCompose
+	m.sizeCompose()
+	c.area.SetValue(text)
+	m.composeMoved()
+	if c.teamID != "" {
+		m.loadChoices(c.teamID)
+	}
+}
+
+// teamKey is the team part of an identifier: "PMS" for "PMS-117".
+func teamKey(identifier string) string {
+	key, _, _ := strings.Cut(identifier, "-")
+	return key
 }
 
 func (m *Model) closeCompose() {
 	m.compose = nil
-	if m.mode == modeConfirm {
+	if m.mode == modeCompose {
 		m.mode = modeNormal
 	}
 }
@@ -214,9 +247,9 @@ func writeNew(path, text string) error {
 	return f.Close()
 }
 
-// editorClosed shows what you wrote to confirm, or drops it when it's
-// empty. err is nil when the editor exited cleanly. A close for any file
-// but the current compose's is ignored.
+// editorClosed puts what you wrote in the editor back in the comment box.
+// err is nil when the editor exited cleanly; otherwise the box keeps what
+// it had. A close for any file but the current compose's is ignored.
 func (m *Model) editorClosed(path string, err error) {
 	// The terminal forgot the pictures while the editor had the screen.
 	m.retransmitImages()
@@ -229,28 +262,21 @@ func (m *Model) editorClosed(path string, err error) {
 	if err != nil {
 		// Like `:cq` in vim: quitting with an error leaves things as they were.
 		if _, exited := errors.AsType[*exec.ExitError](err); exited {
-			m.setStatus(statusInfo, "the editor quit with an error, so nothing changed")
+			m.setStatus(statusInfo, "the editor quit with an error, so the text is as it was")
 		} else {
 			m.setStatus(statusErr, "couldn't open your editor: "+err.Error())
 		}
-		m.closeCompose()
 		return
 	}
 	text, err := readLimited(c.path, maxCommentFile)
 	if err != nil {
 		m.setStatus(statusErr, "couldn't read the comment back: "+err.Error())
-		m.closeCompose()
 		return
 	}
 	body := draft.Extract(text)
-	if body == "" {
-		delete(m.drafts, c.key)
-		m.setStatus(statusInfo, "nothing written, so nothing posted")
-		m.closeCompose()
-		return
-	}
 	m.drafts[c.key] = body
-	m.mode = modeConfirm
+	c.area.SetValue(body)
+	m.composeMoved()
 }
 
 func readLimited(path string, limit int64) (string, error) {
@@ -269,42 +295,21 @@ func readLimited(path string, limit int64) (string, error) {
 	return string(b), nil
 }
 
-// confirmText is the text waiting to be posted, while its box is open.
-func (m *Model) confirmText() string {
-	if m.compose == nil {
-		return ""
-	}
-	return m.drafts[m.compose.key]
-}
-
-func (m *Model) onConfirmKey(msg tea.KeyPressMsg) {
-	switch {
-	case is(msg, "enter"):
-		m.postComment()
-	case is(msg, "e"):
-		m.mode = modeNormal
-		m.openEditor()
-	case is(msg, "esc", "q"):
-		reply := m.compose != nil && m.compose.parentID != ""
-		m.closeCompose()
-		if reply {
-			m.setStatus(statusInfo, "draft kept; R on that thread opens it again")
-		} else {
-			m.setStatus(statusInfo, "draft kept; c opens it again")
-		}
-	}
-}
-
+// postComment sends what's in the box, with each @handle of someone in
+// the workspace turned into a mention. It stays a draft until Linear has
+// it.
 func (m *Model) postComment() {
 	c := m.compose
 	if c == nil {
 		return
 	}
-	body, ok := m.drafts[c.key]
-	if !ok {
-		m.closeCompose()
+	text := strings.TrimRight(c.area.Value(), " \t\r\n")
+	if strings.TrimSpace(text) == "" {
+		m.setStatus(statusInfo, "nothing written yet")
 		return
 	}
+	m.drafts[c.key] = text
+	body := mention.ToLinear(text, c.org, m.knownHandle)
 	job := commentedMsg{key: c.key, uuid: c.uuid, updatedAt: c.updatedAt, identifier: c.note.Identifier, parentID: c.parentID}
 	ctx, client := m.ctx, m.client
 	m.spawn(func() tea.Msg {
@@ -314,6 +319,24 @@ func (m *Model) postComment() {
 	m.commenting = true
 	m.closeCompose()
 	m.setStatus(statusInfo, fmt.Sprintf("posting on %s…", job.identifier))
+}
+
+// knownHandle is a handle as Linear spells it, when it's someone the box
+// knows: picked from the list, the person a reply answers, or anyone in
+// the team's people.
+func (m *Model) knownHandle(h string) (string, bool) {
+	c := m.compose
+	lower := strings.ToLower(h)
+	if got, ok := c.handles[lower]; ok {
+		return got, true
+	}
+	people, _ := m.people()
+	for _, p := range people {
+		if strings.ToLower(p.DisplayName) == lower {
+			return p.DisplayName, true
+		}
+	}
+	return "", false
 }
 
 func (m *Model) onCommented(msg commentedMsg) {

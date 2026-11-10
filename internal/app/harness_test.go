@@ -76,6 +76,8 @@ type fakeClient struct {
 	assigned  []string
 	moved     []string
 	comments  []string
+	// Issue search answers by term.
+	search    map[string][]model.IssueRef
 	reacts    []string
 	downloads map[string][]byte
 }
@@ -132,6 +134,11 @@ func (f *fakeClient) Comment(_ context.Context, issueID, body, parentID string) 
 	f.record("Comment")
 	f.comments = append(f.comments, issueID+"|"+parentID+"|"+body)
 	return nil
+}
+
+func (f *fakeClient) SearchIssues(_ context.Context, term string) ([]model.IssueRef, error) {
+	f.record("SearchIssues " + term)
+	return f.search[term], nil
 }
 
 func (f *fakeClient) TeamChoices(_ context.Context, teamID string) (model.TeamChoices, error) {
@@ -305,18 +312,19 @@ func (h *harness) typeText(s string) {
 
 func press(name string) tea.KeyPressMsg {
 	special := map[string]tea.KeyPressMsg{
-		"enter":     {Code: tea.KeyEnter},
-		"esc":       {Code: tea.KeyEscape},
-		"tab":       {Code: tea.KeyTab},
-		"shift+tab": {Code: tea.KeyTab, Mod: tea.ModShift},
-		"space":     {Code: tea.KeySpace, Text: " "},
-		"up":        {Code: tea.KeyUp},
-		"down":      {Code: tea.KeyDown},
-		"left":      {Code: tea.KeyLeft},
-		"right":     {Code: tea.KeyRight},
-		"pgdown":    {Code: tea.KeyPgDown},
-		"pgup":      {Code: tea.KeyPgUp},
-		"backspace": {Code: tea.KeyBackspace},
+		"enter":      {Code: tea.KeyEnter},
+		"ctrl+enter": {Code: tea.KeyEnter, Mod: tea.ModCtrl},
+		"esc":        {Code: tea.KeyEscape},
+		"tab":        {Code: tea.KeyTab},
+		"shift+tab":  {Code: tea.KeyTab, Mod: tea.ModShift},
+		"space":      {Code: tea.KeySpace, Text: " "},
+		"up":         {Code: tea.KeyUp},
+		"down":       {Code: tea.KeyDown},
+		"left":       {Code: tea.KeyLeft},
+		"right":      {Code: tea.KeyRight},
+		"pgdown":     {Code: tea.KeyPgDown},
+		"pgup":       {Code: tea.KeyPgUp},
+		"backspace":  {Code: tea.KeyBackspace},
 	}
 	if k, ok := special[name]; ok {
 		return k

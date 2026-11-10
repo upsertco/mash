@@ -21,8 +21,8 @@ func (m *Model) drawOverlay(s *screen) {
 		m.drawHelp(s)
 	case modePick:
 		m.drawPicker(s)
-	case modeConfirm:
-		m.drawConfirm(s)
+	case modeCompose:
+		m.drawCompose(s)
 	case modeMenu:
 		m.drawMenu(s)
 	case modeSummary:
@@ -37,20 +37,6 @@ func (m *Model) centered(w, h int) rect {
 
 // inside is the area within a box's border.
 func inside(r rect) rect { return rect{x: r.x + 1, y: r.y + 1, w: r.w - 2, h: r.h - 2} }
-
-// drawConfirm shows the comment you wrote, in a box, while the footer
-// asks whether to post it, edit it again, or keep it as a draft.
-func (m *Model) drawConfirm(s *screen) {
-	c := m.compose
-	if c == nil {
-		return
-	}
-	what := "Comment"
-	if c.parentID != "" {
-		what = "Reply"
-	}
-	m.drawParagraph(s, fmt.Sprintf(" %s on %s ", what, c.note.Identifier), m.confirmText())
-}
 
 // drawSummary shows what an action is about to change on one ticket, in
 // a box, while the footer asks whether to apply it.

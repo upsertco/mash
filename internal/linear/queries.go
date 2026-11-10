@@ -71,7 +71,7 @@ const activityQuery = `query($id: String!) {
     } }
     comments(first: 100) { nodes {
       id body createdAt parent { id }
-      user { displayName } botActor { name } externalUser { name }
+      user { id displayName app } botActor { name } externalUser { name }
       reactions { id emoji user { id } }
     } }
   }
@@ -89,7 +89,7 @@ const commentMutation = `mutation($issueId: String!, $body: String!, $parentId: 
 
 // usersFields is the workspace's people, a page at a time.
 const usersFields = "users(first: 250, after: $after, filter: { active: { eq: true } }) " +
-	"{ pageInfo { hasNextPage endCursor } nodes { id name displayName } }"
+	"{ pageInfo { hasNextPage endCursor } nodes { id name displayName app } }"
 
 // choicesQuery is what the assign and status pickers offer for one team,
 // with the first page of everyone else (more come from usersQuery).
@@ -97,7 +97,7 @@ const choicesQuery = `query($id: String!, $after: String) {
   viewer { id }
   team(id: $id) {
     states(first: 100) { nodes { id name type color position } }
-    members(first: 250) { nodes { id name displayName active } }
+    members(first: 250) { nodes { id name displayName active app } }
   }` + "  " + usersFields + "\n}"
 
 const usersQuery = "query($after: String) {" + usersFields + "}"
@@ -141,3 +141,11 @@ const applyMutation = `mutation($id: String!, $input: IssueUpdateInput!) {
     issue { identifier url branchName team { key } state { name } }
   }
 }`
+
+// searchQuery finds issues by words in their title or description.
+const searchQuery = `query($term: String!) {
+  searchIssues(term: $term, first: 8) { nodes { identifier title state { name type color } } }
+}`
+
+// refQuery is one issue by identifier, for a reference typed in full.
+const refQuery = "query($id: String!) { issue(id: $id) { identifier title state { name type color } } }"

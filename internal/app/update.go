@@ -95,6 +95,10 @@ func (m *Model) handle(msg tea.Msg) {
 		m.onImageSent(msg)
 	case editorClosedMsg:
 		m.editorClosed(msg.path, msg.err)
+	case searchDueMsg:
+		m.onSearchDue(msg)
+	case searchDoneMsg:
+		m.onSearchDone(msg)
 	default:
 		// A paste, and the text input's own messages (its cursor blinks),
 		// go to the input while one is open.
@@ -173,8 +177,8 @@ func (m *Model) onKey(msg tea.KeyPressMsg) {
 		m.onPickKey(msg)
 	case modeReply:
 		m.onReplyKey(msg)
-	case modeConfirm:
-		m.onConfirmKey(msg)
+	case modeCompose:
+		m.onComposeKey(msg)
 	case modeMenu:
 		m.onMenuKey(msg)
 	case modeSummary:
@@ -227,7 +231,15 @@ func (m *Model) hasInput() bool {
 // is open, and carries on as typing does if that changed the text. Pasted
 // text loses its line breaks: these are one-line boxes.
 func (m *Model) onInputMsg(msg tea.Msg) {
-	if !m.hasInput() || m.editing {
+	if m.editing {
+		return
+	}
+	// The comment box keeps a paste's line breaks.
+	if m.mode == modeCompose && m.compose != nil {
+		m.editCompose(msg)
+		return
+	}
+	if !m.hasInput() {
 		return
 	}
 	if p, ok := msg.(tea.PasteMsg); ok {

@@ -539,3 +539,30 @@ func TestErrorsAreUserFacingText(t *testing.T) {
 		t.Errorf("networkError = %v", le)
 	}
 }
+
+func TestSearchIssuesByWordsOrIdentifier(t *testing.T) {
+	f := newFake(t,
+		`{"data":{"searchIssues":{"nodes":[{"identifier":"PMS-2","title":"Webhook","state":{"name":"Todo","type":"unstarted","color":"#e2e2e2"}}]}}}`,
+		`{"data":{"issue":{"identifier":"PMS-117","title":"One","state":null}}}`,
+		`{"errors":[{"message":"Entity not found: Issue"}],"data":null}`,
+	)
+	ctx := context.Background()
+	got, err := f.client().SearchIssues(ctx, "webhook")
+	if err != nil || len(got) != 1 || got[0].Identifier != "PMS-2" || got[0].StateType != model.StateUnstarted || got[0].StateColor == nil {
+		t.Fatalf("words: %+v, %v", got, err)
+	}
+	if !strings.Contains(f.sent(t, 0).Query, "searchIssues") {
+		t.Errorf("query = %q", f.sent(t, 0).Query)
+	}
+	got, err = f.client().SearchIssues(ctx, "PMS-117")
+	if err != nil || len(got) != 1 || got[0].Title != "One" || got[0].StateType != model.StateUnknown {
+		t.Fatalf("identifier: %+v, %v", got, err)
+	}
+	if v := f.sent(t, 1).Variables; v["id"] != "PMS-117" {
+		t.Errorf("variables = %v", v)
+	}
+	got, err = f.client().SearchIssues(ctx, "PMS-999")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("missing: %+v, %v", got, err)
+	}
+}

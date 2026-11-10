@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -330,6 +331,52 @@ func (c *Client) Comment(ctx context.Context, issueID, body, parentID string) er
 	}
 	return success(res, "commentCreate")
 }
+
+// SearchIssues finds issues for a reference being typed: the one issue
+// when term is a whole identifier ("PMS-117"), else up to 8 whose words
+// match. An identifier that doesn't exist finds nothing, not an error.
+func (c *Client) SearchIssues(ctx context.Context, term string) ([]model.IssueRef, error) {
+	if wholeIdentifier.MatchString(term) {
+		body, err := c.post(ctx, refQuery, map[string]any{"id": term}, anyFailure)
+		if err != nil {
+			return nil, err
+		}
+		var data struct {
+			Issue *refNode `json:"issue"`
+		}
+		if err := decode(body, &data); err != nil {
+			var le *Error
+			if errors.As(err, &le) && strings.HasPrefix(le.Message, "Entity not found") {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if data.Issue == nil {
+			return nil, nil
+		}
+		return []model.IssueRef{data.Issue.ref()}, nil
+	}
+	body, err := c.post(ctx, searchQuery, map[string]any{"term": term}, anyFailure)
+	if err != nil {
+		return nil, err
+	}
+	var data struct {
+		SearchIssues struct {
+			Nodes []refNode `json:"nodes"`
+		} `json:"searchIssues"`
+	}
+	if err := decode(body, &data); err != nil {
+		return nil, err
+	}
+	out := make([]model.IssueRef, len(data.SearchIssues.Nodes))
+	for i, n := range data.SearchIssues.Nodes {
+		out[i] = n.ref()
+	}
+	return out, nil
+}
+
+// wholeIdentifier is an issue identifier, like "PMS-117".
+var wholeIdentifier = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*-[0-9]+$`)
 
 // TeamChoices is a team's states, active members and labels (team by id:
 // the labels filter matches ids only), and everyone else in the workspace

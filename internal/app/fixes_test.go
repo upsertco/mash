@@ -73,24 +73,34 @@ func TestAPasteOutsideATextBoxDoesNothing(t *testing.T) {
 	}
 }
 
+func TestKeysInTheBoxAreText(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"), issue(2, "B"))
+	h.keys("c", "c", "j", "R", "q")
+	if got := h.boxText(); got != "cjRq" {
+		t.Fatalf("box = %q", got)
+	}
+	if h.m.activeTab().cursor != 0 || h.quit {
+		t.Fatal("a key reached the list")
+	}
+}
+
 func TestOneEditorAtATime(t *testing.T) {
 	h := loaded(t, testConfig(t, ""), issue(1, "A"), issue(2, "B"))
-	// Keys already queued behind the first c arrive before the editor opens.
-	h.keys("c", "c", "j", "R")
+	h.keys("c")
+	// Keys already queued behind the first ctrl+e arrive before the editor
+	// opens.
+	h.keys("ctrl+e", "ctrl+e", "j", "esc")
 	if len(h.editor) != 1 {
 		t.Fatalf("%d editors", len(h.editor))
 	}
-	if h.m.activeTab().cursor != 0 {
-		t.Fatal("a key moved the list while the editor was on its way")
-	}
 	first := h.editor[0]
 	h.writeEditor("Kept", nil)
-	if h.m.mode != modeConfirm || h.m.confirmText() != "Kept" {
-		t.Fatalf("mode %v, text %q, status %q", h.m.mode, h.m.confirmText(), h.m.status.Text)
+	if got := h.boxText(); got != "Kept" {
+		t.Fatalf("box = %q, status %q", got, h.m.status.Text)
 	}
 	// A late close from some other editor is ignored.
 	h.send(editorClosedMsg{path: first.cmd.Args[len(first.cmd.Args)-1] + "-other"})
-	if h.m.mode != modeConfirm || h.m.confirmText() != "Kept" {
+	if got := h.boxText(); got != "Kept" {
 		t.Fatal("a stray editor close changed the compose")
 	}
 	// Keys work again once it's closed.
@@ -102,7 +112,7 @@ func TestOneEditorAtATime(t *testing.T) {
 
 func TestATerminalRestoreErrorKeepsWhatWasWritten(t *testing.T) {
 	h := loaded(t, testConfig(t, ""), issue(1, "A"))
-	h.keys("c")
+	h.keys("c", "ctrl+e")
 	e := h.editor[0]
 	path := e.cmd.Args[len(e.cmd.Args)-1]
 	if err := os.WriteFile(path, []byte("Written"), 0o600); err != nil {
@@ -115,8 +125,8 @@ func TestATerminalRestoreErrorKeepsWhatWasWritten(t *testing.T) {
 	}
 	h.editor = nil
 	h.send(e.done(errors.New("restore failed")))
-	if h.m.mode != modeConfirm || h.m.confirmText() != "Written" {
-		t.Fatalf("mode %v, status %q", h.m.mode, h.m.status.Text)
+	if got := h.boxText(); got != "Written" {
+		t.Fatalf("box = %q, status %q", got, h.m.status.Text)
 	}
 }
 
@@ -128,7 +138,7 @@ func TestPicturesStillOnTheirWayAreSentAgainAfterTheEditor(t *testing.T) {
 		enc:    images.Encoded{Base64: "AAAA", Width: 8, Height: 8},
 		placed: map[uint32]size{1: {1, 1}},
 	}
-	h.keys("c")
+	h.keys("c", "ctrl+e")
 	h.raws = nil
 	h.writeEditor("", nil)
 	sent := false
@@ -220,15 +230,18 @@ func TestTabsAndControlCharactersDontCutTextOff(t *testing.T) {
 	}
 }
 
-func TestTheConfirmBoxExpandsTabs(t *testing.T) {
+func TestTheCommentBoxExpandsTabs(t *testing.T) {
 	h := loaded(t, testConfig(t, ""), issue(1, "A"))
 	h.keys("c")
-	// The box's text is 80 cells wide: counted as no cells, the tab would
-	// keep the whole word on a line it then runs off.
-	word := strings.Repeat("x", 70) + "TAIL"
-	h.writeEditor("Looks\tgood\n\na\t"+word, nil)
-	h.wantScreen("Looks   good")
-	h.wantScreen(word)
+	h.send(tea.PasteMsg{Content: "Looks\tgood\nnext line"})
+	if s := h.m.render(); strings.ContainsAny(s, "\t\a") {
+		t.Fatal("a control character reached the screen")
+	}
+	h.wantScreen("good")
+	// A paste keeps its line breaks here.
+	if got := h.boxText(); !strings.Contains(got, "\nnext line") {
+		t.Fatalf("box = %q", got)
+	}
 }
 
 func TestThePreviewAndTheListShareAClock(t *testing.T) {
@@ -356,7 +369,7 @@ func TestTheSamePictureAtTwoWidthsGetsTwoPlacements(t *testing.T) {
 	}
 	// After the editor both placements come back, in one write.
 	h.raws = nil
-	h.keys("c")
+	h.keys("c", "ctrl+e")
 	h.writeEditor("", nil)
 	var again string
 	for _, r := range h.raws {

@@ -13,6 +13,7 @@ import (
 	"os"
 	"time"
 
+	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/atotto/clipboard"
@@ -21,6 +22,7 @@ import (
 	"github.com/delianides/linear-tui/internal/config"
 	"github.com/delianides/linear-tui/internal/draft"
 	"github.com/delianides/linear-tui/internal/images"
+	"github.com/delianides/linear-tui/internal/mention"
 	"github.com/delianides/linear-tui/internal/model"
 	"github.com/delianides/linear-tui/internal/picker"
 	"github.com/delianides/linear-tui/internal/preview"
@@ -37,7 +39,7 @@ const (
 	modeReact
 	modePick
 	modeReply
-	modeConfirm
+	modeCompose
 	modeMenu
 	modeSummary
 )
@@ -149,9 +151,11 @@ type Model struct {
 	// An assignment or status change is on its way to Linear.
 	updating bool
 
-	// The comment being written, if any. Mode confirm while its box asks
-	// whether to post it.
+	// The comment being written, if any (mode compose).
 	compose *compose
+	// Where the terminal's cursor goes: in the comment box's text, when
+	// it's drawn.
+	composeCursor *tea.Cursor
 	// Comments written but not posted yet, by compose.key. Kept until
 	// posted or emptied, for this session.
 	drafts map[string]string
@@ -387,6 +391,34 @@ type compose struct {
 	parentID string
 	// The temporary file the editor has open, while it does.
 	path string
+
+	area textarea.Model
+	// What a reply starts with: a mention of who it answers. Left as it
+	// is, it isn't worth keeping as a draft.
+	prefill string
+	// The issue's team: its people to mention, and its key, which "#117"
+	// means.
+	teamID  string
+	teamKey string
+	// The issue's assignee's handle, "" for none: someone on the ticket.
+	assignee string
+	// The workspace's URL key, for the profile links mentions become.
+	org string
+	// Handles picked from the list or put in for a reply, lower-cased, as
+	// Linear spells them. Turned into mentions on posting, along with
+	// anyone in the team's people.
+	handles map[string]string
+
+	// The word at the cursor, the suggestion picked in its list, and the
+	// word (and row) esc closed the list on.
+	token     mention.Token
+	choice    int
+	closed    mention.Token
+	closedRow int
+	// Linear's answers by search term, and the latest search's id: only
+	// the latest one's pause goes on to ask.
+	searched map[string]*searchResult
+	searchID int
 }
 
 // --------------------------------------------------------------- activity

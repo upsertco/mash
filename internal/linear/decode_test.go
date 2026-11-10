@@ -70,8 +70,8 @@ func TestDecodeActivity(t *testing.T) {
  "comments":{"nodes":[
   {"id":"r2","body":"second reply","createdAt":"2026-11-04T00:00:00Z","parent":{"id":"c1"},"user":{"displayName":"ann"}},
   {"id":"c2","body":"later","createdAt":"2026-11-03T12:00:00Z","parent":null,"botActor":{"name":"Slack"}},
-  {"id":"r1","body":"first reply","createdAt":"2026-11-02T06:00:00Z","parent":{"id":"c1"},"user":{"displayName":"bob"}},
-  {"id":"c1","body":"hello","createdAt":"2026-11-02T00:00:00Z","parent":null,"user":{"displayName":"drew"},
+  {"id":"r1","body":"first reply","createdAt":"2026-11-02T06:00:00Z","parent":{"id":"c1"},"user":{"id":"u-bob","displayName":"bob","app":true}},
+  {"id":"c1","body":"hello","createdAt":"2026-11-02T00:00:00Z","parent":null,"user":{"id":"u-drew","displayName":"drew"},
    "reactions":[{"id":"x1","emoji":"+1","user":{"id":"me"}}]}
  ]}}}}`))
 	if err != nil {
@@ -109,6 +109,10 @@ func TestDecodeActivity(t *testing.T) {
 		t.Errorf("CommentCount = %d", n)
 	}
 	c1 := a.Comment(0)
+	// An agent (bob) and an integration (Slack) have no author to mention.
+	if c1.AuthorID != "u-drew" || a.Comment(1).AuthorID != "" || a.Comment(3).AuthorID != "" {
+		t.Errorf("authors = %q, %q, %q", c1.AuthorID, a.Comment(1).AuthorID, a.Comment(3).AuthorID)
+	}
 	if r := c1.ReactionBy("me", "+1"); r == nil || r.ID != "x1" {
 		t.Errorf("ReactionBy(+1) = %v", r)
 	}

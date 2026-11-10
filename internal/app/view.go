@@ -37,7 +37,11 @@ var (
 
 // View draws the frame. Everything it reads was laid out by Update.
 func (m *Model) View() tea.View {
+	m.composeCursor = nil
 	v := tea.NewView(m.render())
+	if m.mode == modeCompose {
+		v.Cursor = m.composeCursor
+	}
 	v.AltScreen = true
 	// For the scroll wheel. (Hold Shift to select text.)
 	v.MouseMode = tea.MouseModeCellMotion
@@ -418,9 +422,25 @@ func (m *Model) drawFooter(s *screen, y int) {
 		h.put("enter", "reply to it")
 		h.put("esc", "cancel")
 		return
-	case modeConfirm:
-		h.put("enter", "post")
-		h.put("e", "edit")
+	case modeCompose:
+		switch m.status.Kind {
+		case statusInfo:
+			s.print(1, y, m.width-1, m.status.Text, dim)
+			return
+		case statusErr:
+			s.print(1, y, m.width-1, m.status.Text, errStyle)
+			return
+		}
+		if m.suggesting() {
+			h.put("↑/↓", "move")
+			h.put("tab", "insert")
+			h.put("esc", "close list")
+			return
+		}
+		h.put("ctrl+enter", "post")
+		h.put("@", "mention")
+		h.put("#", "issue")
+		h.put("ctrl+e", "editor")
 		h.put("esc", "keep as draft")
 		return
 	case modeMenu:

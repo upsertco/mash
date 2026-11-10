@@ -114,6 +114,7 @@ func (m *Model) layout() {
 		return
 	}
 	m.sizeInput()
+	m.sizeCompose()
 	if t := m.activeTab(); t != nil {
 		t.keepCursorVisible(m.listRows())
 	}

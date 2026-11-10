@@ -13,6 +13,7 @@ import (
 	"github.com/delianides/linear-tui/internal/images"
 	"github.com/delianides/linear-tui/internal/issuesort"
 	"github.com/delianides/linear-tui/internal/markdown"
+	"github.com/delianides/linear-tui/internal/mention"
 	"github.com/delianides/linear-tui/internal/model"
 )
 
@@ -428,7 +429,8 @@ func (b *builder) comment(l *lines, a model.Activity, e model.Entry, c model.Com
 	cl.text(header, 0)
 
 	inner := &lines{width: max(0, cl.width-2), alwaysGap: true}
-	b.markdown(inner, c.Body, false)
+	// Mentions arrive as profile links; read them as @handle.
+	b.markdown(inner, mention.FromLinear(c.Body), false)
 	if len(c.Reactions) > 0 {
 		b.reactions(inner, a, c)
 	}

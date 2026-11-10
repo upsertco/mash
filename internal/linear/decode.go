@@ -106,7 +106,10 @@ func (n *named) nameOr(fallback string) string {
 }
 
 type person struct {
+	ID          string `json:"id"`
 	DisplayName string `json:"displayName"`
+	// An agent or integration acting as a user.
+	App bool `json:"app"`
 }
 
 type commentNode struct {
@@ -128,6 +131,7 @@ type userNode struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
+	App         bool   `json:"app"`
 }
 
 type users struct {
@@ -345,6 +349,7 @@ func decodeChoices(body []byte) (choicesPage, error) {
 					Name        string `json:"name"`
 					DisplayName string `json:"displayName"`
 					Active      *bool  `json:"active"`
+					App         bool   `json:"app"`
 				} `json:"nodes"`
 			} `json:"members"`
 		} `json:"team"`
@@ -375,7 +380,7 @@ func decodeChoices(body []byte) (choicesPage, error) {
 		if m.Active != nil && !*m.Active {
 			continue
 		}
-		people = append(people, model.Person{ID: m.ID, Name: fullName(m.Name, m.DisplayName), DisplayName: m.DisplayName})
+		people = append(people, model.Person{ID: m.ID, Name: fullName(m.Name, m.DisplayName), DisplayName: m.DisplayName, App: m.App})
 	}
 	slices.SortStableFunc(people, comparePeople)
 	return choicesPage{
@@ -479,7 +484,7 @@ func decodeUsers(body []byte) (people []model.Person, next string, err error) {
 func persons(nodes []userNode) []model.Person {
 	out := make([]model.Person, len(nodes))
 	for i, n := range nodes {
-		out[i] = model.Person{ID: n.ID, Name: fullName(n.Name, n.DisplayName), DisplayName: n.DisplayName}
+		out[i] = model.Person{ID: n.ID, Name: fullName(n.Name, n.DisplayName), DisplayName: n.DisplayName, App: n.App}
 	}
 	return out
 }
@@ -653,10 +658,13 @@ func commentEntry(c commentNode, reply bool) model.Entry {
 			reactions[i].UserID = r.User.ID
 		}
 	}
-	actor := "someone"
+	actor, authorID := "someone", ""
 	switch {
 	case c.User != nil:
 		actor = c.User.DisplayName
+		if !c.User.App {
+			authorID = c.User.ID
+		}
 	case c.BotActor != nil:
 		actor = c.BotActor.nameOr("integration")
 	case c.ExternalUser != nil:
@@ -667,6 +675,7 @@ func commentEntry(c commentNode, reply bool) model.Entry {
 		Actor: actor,
 		Comment: &model.Comment{
 			ID:        c.ID,
+			AuthorID:  authorID,
 			Body:      c.Body,
 			Reply:     reply,
 			Reactions: reactions,
@@ -712,3 +721,19 @@ func IssueRef(arg string) (id string, ok bool) {
 func isAlpha(c byte) bool { l := lowerASCII(c); return 'a' <= l && l <= 'z' }
 
 func isDigit(c byte) bool { return '0' <= c && c <= '9' }
+
+// refNode is an issue as a search or reference finds it.
+type refNode struct {
+	Identifier string     `json:"identifier"`
+	Title      string     `json:"title"`
+	State      *stateNode `json:"state"`
+}
+
+func (n refNode) ref() model.IssueRef {
+	r := model.IssueRef{Identifier: n.Identifier, Title: n.Title, StateType: model.StateUnknown}
+	if n.State != nil {
+		r.StateType = model.ParseStateType(n.State.Type)
+		r.StateColor = colors.ParseHex(n.State.Color)
+	}
+	return r
+}

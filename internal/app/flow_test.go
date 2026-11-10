@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -297,8 +298,8 @@ func withComments() model.Activity {
 	return model.Activity{
 		ViewerID: "me",
 		Entries: []model.Entry{
-			{At: "2026-11-08T10:00:00.000Z", Actor: "ada", Comment: &model.Comment{ID: "c1", Body: "First comment"}},
-			{At: "2026-11-08T11:00:00.000Z", Actor: "drew", Comment: &model.Comment{ID: "c2", Body: "A reply", Reply: true,
+			{At: "2026-11-08T10:00:00.000Z", Actor: "ada", Comment: &model.Comment{ID: "c1", AuthorID: "ada", Body: "First comment"}},
+			{At: "2026-11-08T11:00:00.000Z", Actor: "drew", Comment: &model.Comment{ID: "c2", AuthorID: "me", Body: "A reply", Reply: true,
 				Reactions: []model.Reaction{{ID: "r1", Emoji: "+1", UserID: "me"}}}},
 		},
 	}
@@ -445,73 +446,304 @@ func (h *harness) writeEditor(text string, err error) {
 	}
 }
 
-func TestACommentIsWrittenConfirmedAndPosted(t *testing.T) {
+// boxText is what's in the comment box.
+func (h *harness) boxText() string {
+	h.t.Helper()
+	if h.m.compose == nil || h.m.mode != modeCompose {
+		h.t.Fatalf("the comment box isn't open (mode %v, status %q)", h.m.mode, h.m.status.Text)
+	}
+	return h.m.compose.area.Value()
+}
+
+func TestACommentIsWrittenInTheBoxAndPosted(t *testing.T) {
 	h := loaded(t, testConfig(t, ""), issue(1, "A"))
 	h.keys("c")
-	file, _ := os.ReadFile(h.editor[0].cmd.Args[len(h.editor[0].cmd.Args)-1])
-	if !strings.Contains(string(file), `Comment on PMS-1 "A"`) {
-		t.Fatalf("file = %q", file)
+	h.wantScreen(" Comment · PMS-1 ")
+	h.wantScreen(" ctrl+enter post ")
+	// Enter is a new line; ctrl+enter posts.
+	h.typeText("Looks")
+	h.keys("enter")
+	h.typeText("good")
+	if got := h.boxText(); got != "Looks\ngood" {
+		t.Fatalf("box = %q", got)
 	}
-	if got := h.editor[0].cmd.Args[2]; got != `true "$1"` {
-		t.Fatalf("script = %q", got)
-	}
-	h.writeEditor("Looks good\n\n<!-- ltui: the note -->\n", nil)
-	if h.m.mode != modeConfirm {
-		t.Fatalf("mode %v, status %q", h.m.mode, h.m.status.Text)
-	}
-	h.wantScreen(" Comment on PMS-1 ")
-	h.wantScreen("Looks good")
-	h.wantScreen(" enter post ")
+	h.wantScreen("Looks")
 	// Put away: kept as a draft, which c opens again.
 	h.keys("esc")
 	h.wantStatus("draft kept; c opens it again")
 	h.keys("c")
-	file, _ = os.ReadFile(h.editor[0].cmd.Args[len(h.editor[0].cmd.Args)-1])
-	if !strings.HasPrefix(string(file), "Looks good") {
-		t.Fatalf("the draft wasn't kept: %q", file)
+	if got := h.boxText(); got != "Looks\ngood" {
+		t.Fatalf("the draft wasn't kept: %q", got)
 	}
-	h.writeEditor("", nil) // saved as it was
-	h.keys("enter")
-	if len(h.client.comments) != 1 || h.client.comments[0] != "u1||Looks good" {
+	h.keys("ctrl+enter")
+	if len(h.client.comments) != 1 || h.client.comments[0] != "u1||Looks\ngood" {
 		t.Fatalf("comments = %v", h.client.comments)
 	}
 	h.wantStatus("Commented on PMS-1")
 	if _, ok := h.m.drafts["u1"]; ok {
 		t.Fatal("the posted draft is still kept")
 	}
-}
-
-func TestAnEmptyCommentOrAFailedEditorPostsNothing(t *testing.T) {
-	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	// ctrl+s posts too, for terminals that send ctrl+enter as enter.
 	h.keys("c")
-	h.writeEditor("\n\n<!-- ltui: x -->\n", nil)
-	h.wantStatus("nothing written, so nothing posted")
-	h.keys("c")
-	h.writeEditor("text", exec.Command("/bin/sh", "-c", "exit 1").Run())
-	h.wantStatus("the editor quit with an error, so nothing changed")
-	h.keys("c")
-	h.writeEditor("", errors.New("no such editor"))
-	h.wantStatus("couldn't open your editor: no such editor")
-	if len(h.client.comments) != 0 || h.m.mode != modeNormal {
-		t.Fatal("posted")
+	h.typeText("Again")
+	h.keys("ctrl+s")
+	if len(h.client.comments) != 2 {
+		t.Fatalf("comments = %v", h.client.comments)
 	}
 }
 
-func TestAReplyGoesToTheThreadsFirstComment(t *testing.T) {
+func TestAnEmptyBoxPostsNothing(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	h.keys("c")
+	h.typeText("  ")
+	h.keys("ctrl+enter")
+	h.wantStatus("nothing written yet")
+	h.wantScreen(" nothing written yet")
+	if len(h.client.comments) != 0 || h.m.mode != modeCompose {
+		t.Fatal("posted, or closed the box")
+	}
+	// Closing a box with nothing in it keeps no draft.
+	h.keys("esc")
+	if _, ok := h.m.drafts["u1"]; ok || h.m.mode != modeNormal {
+		t.Fatal("kept an empty draft")
+	}
+}
+
+func TestCtrlEMovesTheTextToTheEditorAndBack(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	h.keys("c")
+	h.typeText("Start")
+	h.keys("ctrl+e")
+	file, _ := os.ReadFile(h.editor[0].cmd.Args[len(h.editor[0].cmd.Args)-1])
+	if !strings.HasPrefix(string(file), "Start") || !strings.Contains(string(file), `Comment on PMS-1 "A"`) {
+		t.Fatalf("file = %q", file)
+	}
+	if got := h.editor[0].cmd.Args[2]; got != `true "$1"` {
+		t.Fatalf("script = %q", got)
+	}
+	h.writeEditor("Start and more\n\n<!-- ltui: the note -->\n", nil)
+	if got := h.boxText(); got != "Start and more" {
+		t.Fatalf("box = %q", got)
+	}
+	// An editor that fails leaves the box as it was.
+	h.keys("ctrl+e")
+	h.writeEditor("text", exec.Command("/bin/sh", "-c", "exit 1").Run())
+	h.wantStatus("the editor quit with an error, so the text is as it was")
+	h.keys("ctrl+e")
+	h.writeEditor("", errors.New("no such editor"))
+	h.wantStatus("couldn't open your editor: no such editor")
+	if got := h.boxText(); got != "Start and more" {
+		t.Fatalf("box = %q", got)
+	}
+}
+
+func TestAReplyShowsTheCommentAndMentionsItsAuthor(t *testing.T) {
 	h := reading(t, "")
 	h.keys("R")
 	if h.m.mode != modeReply {
 		t.Fatalf("mode %v, status %q", h.m.mode, h.m.status.Text)
 	}
 	h.wantScreen(" enter reply to it ")
-	h.keys("enter")
-	h.writeEditor("Me too", nil)
-	h.wantScreen(" Reply on PMS-1 ")
-	h.keys("enter")
-	if len(h.client.comments) != 1 || h.client.comments[0] != "u1|c1|Me too" {
+	// R starts on the last comment, yours; ada's is the one above.
+	h.keys("k", "enter")
+	h.wantScreen(" Reply · PMS-1 ")
+	h.wantScreen("ada · 1d ago")
+	if got := h.boxText(); got != "@ada " {
+		t.Fatalf("box = %q", got)
+	}
+	// Closed untouched, it isn't kept as a draft.
+	h.keys("esc")
+	if _, ok := h.m.drafts["u1/c1"]; ok || strings.Contains(h.m.status.Text, "draft kept") {
+		t.Fatalf("kept the mention alone as a draft: %q", h.m.status.Text)
+	}
+	h.keys("R", "k", "enter")
+	h.typeText("me too")
+	h.keys("ctrl+enter")
+	want := "u1|c1|https://linear.app/x/profiles/ada me too"
+	if len(h.client.comments) != 1 || h.client.comments[0] != want {
 		t.Fatalf("comments = %v", h.client.comments)
 	}
 	h.wantStatus("Replied on PMS-1")
+}
+
+func TestAReplyToYourOwnCommentMentionsNobody(t *testing.T) {
+	h := reading(t, "")
+	h.keys("R", "enter")
+	if got := h.boxText(); got != "" {
+		t.Fatalf("box = %q", got)
+	}
+	// The reply's thread is c1's.
+	h.typeText("x")
+	h.keys("ctrl+enter")
+	if len(h.client.comments) != 1 || h.client.comments[0] != "u1|c1|x" {
+		t.Fatalf("comments = %v", h.client.comments)
+	}
+}
+
+func TestTheQuoteShowsMentionsAsHandles(t *testing.T) {
+	h := reading(t, "")
+	act := withComments()
+	act.Entries[0].Comment.Body = "ping https://linear.app/x/profiles/drew about it"
+	h.client.activity["u1"] = act
+	h.keys("r")
+	h.keys("R", "k", "enter")
+	h.wantScreen("│ ping @drew about it")
+	if strings.Contains(h.screen(), "profiles") {
+		t.Fatal("a profile link shows as a link")
+	}
+}
+
+func TestAtListsPeopleAndTabInsertsOne(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	h.keys("c")
+	h.typeText("hi @")
+	h.wantScreen("drew  Drew Me")
+	h.wantScreen("ada  Ada Lovelace")
+	h.typeText("lov")
+	if list, _ := h.m.suggestions(); len(list) != 1 || list[0].label != "ada" {
+		t.Fatalf("list = %+v", list)
+	}
+	h.keys("tab")
+	if got := h.boxText(); got != "hi @ada " {
+		t.Fatalf("box = %q", got)
+	}
+	if h.m.suggesting() {
+		t.Fatal("the list stayed open")
+	}
+	// Someone typed out in full counts too; an unknown handle stays text.
+	h.typeText("and @drew, not @zed")
+	h.keys("ctrl+enter")
+	want := "u1||hi https://linear.app/x/profiles/ada and https://linear.app/x/profiles/drew, not @zed"
+	if len(h.client.comments) != 1 || h.client.comments[0] != want {
+		t.Fatalf("comments = %v", h.client.comments)
+	}
+}
+
+func TestPeopleOnTheTicketComeFirst(t *testing.T) {
+	is := issue(1, "A")
+	is.Assignee = "bob"
+	h := loaded(t, testConfig(t, ""), is)
+	ch := pmsChoices()
+	ch.People = []model.Person{
+		{ID: "me", Name: "Drew Me", DisplayName: "drew"},
+		{ID: "adam", Name: "Adam Zed", DisplayName: "adam"},
+		{ID: "ada", Name: "Ada Lovelace", DisplayName: "ada"},
+		{ID: "bob", Name: "Bob Ross", DisplayName: "bob"},
+		{ID: "cy", Name: "Cy Twombly", DisplayName: "cy"},
+	}
+	ch.Others = []model.Person{{ID: "wk", Name: "workup", DisplayName: "workup", App: true}}
+	h.client.choices["pms"] = ch
+	act := withComments()
+	act.Entries = append(act.Entries,
+		model.Entry{At: "2026-11-08T12:00:00.000Z", Actor: "workup", Comment: &model.Comment{ID: "c3", Body: "agent"}},
+		model.Entry{At: "2026-11-08T13:00:00.000Z", Actor: "cy", Comment: &model.Comment{ID: "c4", AuthorID: "cy", Body: "late"}},
+	)
+	h.client.activity = map[string]model.Activity{"u1": act}
+	h.keys("enter")
+	fire[activityDueMsg](h)
+	h.keys("c")
+	labels := func() []string {
+		list, _ := h.m.suggestions()
+		var out []string
+		for _, sg := range list {
+			out = append(out, sg.label)
+		}
+		return out
+	}
+	// A bare @: who's on it, latest first, then the assignee. Not you, not
+	// the agent, not the rest of the team.
+	h.typeText("@")
+	if got := labels(); !slices.Equal(got, []string{"cy", "ada", "bob"}) {
+		t.Fatalf("@ = %v", got)
+	}
+	// Typing: the ticket's matches first, then everyone else's.
+	h.typeText("ad")
+	if got := labels(); !slices.Equal(got, []string{"ada", "adam"}) {
+		t.Fatalf("@ad = %v", got)
+	}
+	// An agent is still there by name.
+	h.keys("backspace", "backspace")
+	h.typeText("work")
+	if got := labels(); !slices.Equal(got, []string{"workup"}) {
+		t.Fatalf("@work = %v", got)
+	}
+}
+
+func TestEscClosesTheListBeforeTheBox(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	h.keys("c")
+	h.typeText("@a")
+	if !h.m.suggesting() {
+		t.Fatal("no list")
+	}
+	h.keys("esc")
+	if h.m.suggesting() || h.m.mode != modeCompose {
+		t.Fatal("esc didn't just close the list")
+	}
+	// Enter is a new line again, not a pick.
+	h.keys("enter")
+	if got := h.boxText(); got != "@a\n" {
+		t.Fatalf("box = %q", got)
+	}
+	h.keys("esc")
+	if h.m.mode != modeNormal {
+		t.Fatal("the second esc didn't close the box")
+	}
+}
+
+func TestHashFindsIssuesHereThenOnLinear(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"), issue(2, "Webhook stopped"), issue(3, "Other"))
+	h.client.search = map[string][]model.IssueRef{
+		"web": {{Identifier: "PMS-2", Title: "Webhook stopped"}, {Identifier: "INT-9", Title: "Web thing", StateType: model.StateStarted}},
+	}
+	h.keys("c")
+	h.typeText("see #web")
+	// What ltui has shows straight away; Linear is asked once typing stops.
+	h.wantScreen("PMS-2  Webhook stopped")
+	h.wantScreen("Searching Linear…")
+	if h.client.called("SearchIssues") != 0 {
+		t.Fatal("searched before typing paused")
+	}
+	fire[searchDueMsg](h)
+	if h.client.called("SearchIssues") != 1 {
+		t.Fatalf("calls = %v", h.client.calls)
+	}
+	h.wantScreen("INT-9  Web thing")
+	h.keys("down", "enter")
+	if got := h.boxText(); got != "see INT-9 " {
+		t.Fatalf("box = %q", got)
+	}
+}
+
+func TestOnlyTheLastPauseSearches(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	h.keys("c")
+	h.typeText("#web")
+	h.typeText("hook")
+	fire[searchDueMsg](h)
+	if h.client.called("SearchIssues") != 1 || h.client.called("SearchIssues webhook") != 1 {
+		t.Fatalf("calls = %v", h.client.calls)
+	}
+}
+
+func TestANumberMeansAnIssueOnThisTeam(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"), issue(12, "Twelve"))
+	h.client.search = map[string][]model.IssueRef{"PMS-12": {{Identifier: "PMS-12", Title: "Twelve"}}}
+	h.keys("c")
+	h.typeText("#12")
+	fire[searchDueMsg](h)
+	if h.client.called("SearchIssues PMS-12") != 1 {
+		t.Fatalf("calls = %v", h.client.calls)
+	}
+	if list, _ := h.m.suggestions(); len(list) != 1 || list[0].label != "PMS-12" {
+		t.Fatalf("list = %+v", list)
+	}
+	// A typed identifier opens the list too.
+	h.keys("esc")
+	h.typeText(" PMS-1")
+	if list, _ := h.m.suggestions(); len(list) == 0 || list[0].label != "PMS-12" {
+		t.Fatalf("list = %+v", list)
+	}
 }
 
 func TestPicturesDownloadTransmitAndDrawOnceSent(t *testing.T) {
@@ -546,7 +778,7 @@ func TestPicturesDownloadTransmitAndDrawOnceSent(t *testing.T) {
 	}
 	// After the editor, the terminal has forgotten it: sent again.
 	h.raws = nil
-	h.keys("c")
+	h.keys("c", "ctrl+e")
 	h.writeEditor("", nil)
 	if len(h.raws) == 0 || !strings.Contains(h.raws[0], "a=T") {
 		t.Fatal("not sent again after the editor")
