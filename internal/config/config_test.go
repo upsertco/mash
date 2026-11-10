@@ -320,6 +320,21 @@ func TestReactions(t *testing.T) {
 	expectErr(t, `reactions = ["+1", "-1", "heart", "tada", "eyes", "rocket", "fire", "joy", "pray", "100"]`, "at most 9")
 }
 
+func TestActivityEvents(t *testing.T) {
+	if got := parseOK(t, "").File.Activity; !slices.Equal(got, model.DefaultEvents()) {
+		t.Errorf("default %v", got)
+	}
+	mine := parseOK(t, `activity = ["status", "due_date", "sla"]`).File.Activity
+	if !slices.Equal(mine, []model.Event{model.EventStatus, model.EventDueDate, model.EventSLA}) {
+		t.Errorf("mine %v", mine)
+	}
+	if none := parseOK(t, "activity = []").File.Activity; len(none) != 0 {
+		t.Errorf("none %v", none)
+	}
+	expectErr(t, `activity = ["comments"]`, `unknown event "comments"; use created, status, labels`)
+	expectErr(t, `activity = ["labels", "labels"]`, `"labels" is listed twice`)
+}
+
 func TestRefreshSeconds(t *testing.T) {
 	if got := parseOK(t, "").File.RefreshSeconds; got != 120 {
 		t.Errorf("default %d", got)

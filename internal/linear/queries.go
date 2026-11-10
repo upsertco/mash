@@ -44,15 +44,30 @@ var projectQuery = "query($id: String!, $after: String) { project(id: $id) { nam
 // issueQuery: `issue(id:)` takes the uuid or the identifier (`PMS-123`).
 const issueQuery = "query($id: String!) { issue(id: $id) {" + nodeFields + "} }"
 
-// activityQuery is the status changes and comments on one issue. History
-// holds every kind of change; only the ones with a state on both sides are
-// status changes.
+// activityQuery is the changes and comments on one issue. Each history
+// entry can hold several changes at once (a team move also changes the
+// state). Config picks which kinds the activity shows; this asks for all
+// of them, which costs Linear about 2,800 complexity points.
 const activityQuery = `query($id: String!) {
   viewer { id }
   issue(id: $id) {
+    createdAt creator { displayName } botActor { name }
     history(first: 100) { nodes {
       createdAt actor { displayName } botActor { name }
       fromState { name type color } toState { name type color }
+      addedLabels { name } removedLabels { name }
+      fromAssignee { displayName } toAssignee { displayName }
+      fromPriority toPriority fromEstimate toEstimate fromDueDate toDueDate
+      fromTeam { key } toTeam { key }
+      fromProject { name } toProject { name }
+      fromProjectMilestone { name } toProjectMilestone { name }
+      fromCycle { number name } toCycle { number name }
+      fromParent { identifier } toParent { identifier }
+      fromTitle toTitle updatedDescription
+      relationChanges { identifier type }
+      attachment { title }
+      fromSlaBreachesAt toSlaBreachesAt
+      archived trashed autoClosed autoArchived
     } }
     comments(first: 100) { nodes {
       id body createdAt parent { id }

@@ -108,7 +108,7 @@ func (m *Model) onActivityDone(msg activityDoneMsg) {
 	if msg.err != nil {
 		res.err = msg.err.Error()
 	} else {
-		a := msg.activity
+		a := msg.activity.Only(m.cfg.File.Activity)
 		res.activity = &a
 	}
 	slot.result = res

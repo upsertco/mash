@@ -334,6 +334,35 @@ func TestEnterReadsTheIssueFullScreenAndFetchesItsActivityOnceSettled(t *testing
 	h.wantScreen(" / filter ")
 }
 
+func TestTheActivityShowsOnlyTheEventsConfigNames(t *testing.T) {
+	changes := model.Activity{Entries: append([]model.Entry{
+		{At: "2026-11-08T09:00:00.000Z", Actor: "ada", Change: &model.Change{Event: model.EventCreated}},
+		{At: "2026-11-08T09:10:00.000Z", Actor: "ada", Change: &model.Change{Event: model.EventLabels, Added: []string{"Bug"}}},
+		{At: "2026-11-08T09:20:00.000Z", Actor: "ada", Change: &model.Change{Event: model.EventTitle, To: "Renamed"}},
+	}, withComments().Entries...)}
+	for _, tc := range []struct {
+		cfg       string
+		want, not []string
+	}{
+		// The default leaves title changes out.
+		{"", []string{"ada created it", "ada added label Bug"}, []string{"renamed it"}},
+		{`activity = ["title"]` + "\n", []string{"ada renamed it to “Renamed”"}, []string{"created it", "added label"}},
+		{"activity = []\n", nil, []string{"created it", "added label", "renamed it"}},
+	} {
+		h := loaded(t, testConfig(t, tc.cfg), issue(1, "Readable title"))
+		h.client.activity = map[string]model.Activity{"u1": changes}
+		h.keys("enter")
+		fire[activityDueMsg](h)
+		h.wantScreen("First comment") // comments always show
+		for _, s := range tc.want {
+			h.wantScreen(s)
+		}
+		for _, s := range tc.not {
+			h.wantNotScreen(s)
+		}
+	}
+}
+
 func TestAnActivityWaitForAnIssueYouMovedPastIsIgnored(t *testing.T) {
 	h := loaded(t, testConfig(t, "show_preview = true\n"), issue(1, "A"), issue(2, "B"))
 	h.send(tea.WindowSizeMsg{Width: 120, Height: 30})

@@ -7,6 +7,8 @@
 //   - Favorite, so linear needn't import tabs.
 package model
 
+import "slices"
+
 // RGB is a color as red, green, blue.
 type RGB [3]uint8
 
@@ -144,8 +146,8 @@ type IssueNow struct {
 	Current    IssueLabels
 }
 
-// Activity is what has happened on an issue: status changes and comments,
-// oldest first, with each comment's replies right after it.
+// Activity is what has happened on an issue: changes and comments, oldest
+// first, with each comment's replies right after it.
 type Activity struct {
 	// Your Linear user id, to tell your reactions from everyone else's.
 	ViewerID string
@@ -209,14 +211,96 @@ func (a Activity) ThreadStart(n int) *Comment {
 	return nil
 }
 
-// Entry is one thing that happened. Exactly one of Status and Comment is set.
+// Only is the activity with just these kinds of change. Comments always
+// stay.
+func (a Activity) Only(events []Event) Activity {
+	out := Activity{ViewerID: a.ViewerID}
+	for _, e := range a.Entries {
+		if e.Comment != nil || slices.Contains(events, e.Event()) {
+			out.Entries = append(out.Entries, e)
+		}
+	}
+	return out
+}
+
+// Entry is one thing that happened. Exactly one of Status, Change and
+// Comment is set.
 type Entry struct {
 	// ISO-8601 UTC.
 	At string
 	// Who: a person's display name, or an integration ("GitHub").
 	Actor   string
 	Status  *StatusChange
+	Change  *Change
 	Comment *Comment
+}
+
+// Event is the kind of change the entry is; "" for a comment.
+func (e Entry) Event() Event {
+	switch {
+	case e.Status != nil:
+		return EventStatus
+	case e.Change != nil:
+		return e.Change.Event
+	}
+	return ""
+}
+
+// Event is a kind of change the activity can show. The string values are
+// the names config uses, so they're part of the config format.
+type Event string
+
+const (
+	EventCreated     Event = "created"
+	EventStatus      Event = "status"
+	EventLabels      Event = "labels"
+	EventAssignee    Event = "assignee"
+	EventPriority    Event = "priority"
+	EventEstimate    Event = "estimate"
+	EventDueDate     Event = "due_date"
+	EventTeam        Event = "team"
+	EventProject     Event = "project"
+	EventMilestone   Event = "milestone"
+	EventCycle       Event = "cycle"
+	EventParent      Event = "parent"
+	EventTitle       Event = "title"
+	EventDescription Event = "description"
+	EventRelations   Event = "relations"
+	EventAttachments Event = "attachments"
+	EventSLA         Event = "sla"
+	EventArchived    Event = "archived"
+)
+
+// AllEvents lists every event, in the order the config docs give them.
+var AllEvents = []Event{EventCreated, EventStatus, EventLabels, EventAssignee,
+	EventPriority, EventEstimate, EventDueDate, EventTeam, EventProject,
+	EventMilestone, EventCycle, EventParent, EventTitle, EventDescription,
+	EventRelations, EventAttachments, EventSLA, EventArchived}
+
+// DefaultEvents is what the activity shows when config doesn't say.
+func DefaultEvents() []Event {
+	return []Event{EventCreated, EventStatus, EventLabels, EventAssignee,
+		EventPriority, EventTeam, EventRelations, EventAttachments}
+}
+
+// Change is any change but a status change. Which fields are set depends
+// on Event:
+//   - labels, relations: Added and Removed. A relation reads like
+//     "related to PMS-1" or "blocked by PMS-2".
+//   - priority: FromPriority and ToPriority (Linear's 0-4).
+//   - assignee, estimate, team, project, milestone, cycle, parent, title:
+//     From and To, "" for none.
+//   - due_date, sla: From and To, ISO-8601, "" for none.
+//   - attachments: To is the attachment's title.
+//   - archived: To is "archived", "deleted", "auto-closed" or
+//     "auto-archived".
+//   - created, description: nothing more.
+type Change struct {
+	Event          Event
+	From, To       string
+	Added, Removed []string
+	FromPriority   uint8
+	ToPriority     uint8
 }
 
 type StatusChange struct {

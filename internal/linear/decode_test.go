@@ -2,6 +2,7 @@ package linear
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -123,6 +124,98 @@ func TestDecodeActivity(t *testing.T) {
 
 	_, err = decodeActivity([]byte(`{"data":{"viewer":{"id":"me"},"issue":null}}`))
 	wantKind(t, err, ErrNotFound)
+}
+
+// Shaped like PMS-11759's real history, plus a few kinds it didn't have.
+func TestDecodeActivityChanges(t *testing.T) {
+	a, err := decodeActivity([]byte(`{"data":{"viewer":{"id":"me"},"issue":{
+ "createdAt":"2026-11-09T18:44:45Z","creator":{"displayName":"ashley"},
+ "history":{"nodes":[
+  {"createdAt":"2026-11-09T21:41:39Z","actor":{"displayName":"drew"},"toAssignee":{"displayName":"drew"}},
+  {"createdAt":"2026-11-09T19:08:41Z","actor":{"displayName":"workup"},
+   "addedLabels":[{"name":"Investigated"}],"removedLabels":[],
+   "relationChanges":[{"identifier":"PMS-11604","type":"ar"},{"identifier":"MSG-6879","type":"ar"},
+     {"identifier":"PMS-1","type":"ab"},{"identifier":"PMS-2","type":"rx"},{"identifier":"PMS-3","type":"br"}]},
+  {"createdAt":"2026-11-09T18:45:48Z","botActor":{"name":"Linear"}},
+  {"createdAt":"2026-11-09T18:45:02Z","actor":{"displayName":"agent"},
+   "fromState":{"name":"Triage","type":"triage"},"toState":{"name":"Triage","type":"triage"},
+   "fromTeam":{"key":"ONC"},"toTeam":{"key":"PMS"}},
+  {"createdAt":"2026-11-09T18:44:48Z","botActor":{"name":"Linear"},"toSlaBreachesAt":"2026-11-12T18:44:48Z"},
+  {"createdAt":"2026-11-09T22:00:00Z","actor":{"displayName":"drew"},
+   "fromPriority":0,"toPriority":1,"fromEstimate":null,"toEstimate":0.5,
+   "fromCycle":{"number":41,"name":null},"toCycle":{"number":42,"name":"Sprint 42"},
+   "fromTitle":"old","toTitle":"new","updatedDescription":true,
+   "attachment":{"title":"PR #12"},"autoClosed":true}
+ ]},
+ "comments":{"nodes":[{"id":"c1","body":"hi","createdAt":"2026-11-09T23:00:00Z","user":{"displayName":"ann"}}]}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		at    string
+		actor string
+		event model.Event
+	}
+	var got []row
+	for _, e := range a.Entries {
+		got = append(got, row{e.At[11:16], e.Actor, e.Event()})
+	}
+	want := []row{
+		{"18:44", "ashley", model.EventCreated},
+		{"18:44", "Linear", model.EventSLA},
+		// The team move's Triage → Triage isn't a status change.
+		{"18:45", "agent", model.EventTeam},
+		// The empty entry gives nothing.
+		{"19:08", "workup", model.EventLabels},
+		{"19:08", "workup", model.EventRelations},
+		{"21:41", "drew", model.EventAssignee},
+		{"22:00", "drew", model.EventPriority},
+		{"22:00", "drew", model.EventEstimate},
+		{"22:00", "drew", model.EventCycle},
+		{"22:00", "drew", model.EventTitle},
+		{"22:00", "drew", model.EventDescription},
+		{"22:00", "drew", model.EventAttachments},
+		{"22:00", "drew", model.EventArchived},
+		{"23:00", "ann", ""},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got  %v\nwant %v", got, want)
+	}
+
+	change := func(i int) model.Change { return *a.Entries[i].Change }
+	if c := change(2); c.From != "ONC" || c.To != "PMS" {
+		t.Errorf("team %+v", c)
+	}
+	if c := change(3); !slices.Equal(c.Added, []string{"Investigated"}) || len(c.Removed) != 0 {
+		t.Errorf("labels %+v", c)
+	}
+	// Grouped by kind; resolved blockers (br) left out.
+	if c := change(4); !slices.Equal(c.Added, []string{"related to PMS-11604, MSG-6879", "blocked by PMS-1"}) ||
+		!slices.Equal(c.Removed, []string{"blocking PMS-2"}) {
+		t.Errorf("relations %+v", c)
+	}
+	if c := change(5); c.From != "" || c.To != "drew" {
+		t.Errorf("assignee %+v", c)
+	}
+	if c := change(6); c.FromPriority != 0 || c.ToPriority != 1 {
+		t.Errorf("priority %+v", c)
+	}
+	if c := change(7); c.From != "" || c.To != "0.5" {
+		t.Errorf("estimate %+v", c)
+	}
+	if c := change(8); c.From != "Cycle 41" || c.To != "Sprint 42" {
+		t.Errorf("cycle %+v", c)
+	}
+	if c := change(12); c.To != "auto-closed" {
+		t.Errorf("archived %+v", c)
+	}
+
+	// Only keeps the kinds asked for, and comments always.
+	only := a.Only([]model.Event{model.EventTeam, model.EventTitle})
+	if len(only.Entries) != 3 || only.Entries[0].Event() != model.EventTeam ||
+		only.Entries[2].Comment == nil || only.ViewerID != "me" {
+		t.Errorf("Only = %+v", only)
+	}
 }
 
 func TestDecodeActivityActorFallbacks(t *testing.T) {

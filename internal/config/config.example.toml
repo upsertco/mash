@@ -49,6 +49,13 @@
 # Use names like "+1" and "tada", or paste the emoji. Up to nine.
 # reactions = ["+1", "heart", "tada", "eyes", "rocket", "white_check_mark"]
 
+# Which changes the preview's activity lists, beside the comments (which
+# always show), oldest first. [] shows only comments. The default is
+# created, status, labels, assignee, priority, team, relations and
+# attachments; you can also add estimate, due_date, project, milestone,
+# cycle, parent, title, description, sla and archived. For example:
+# activity = ["created", "status", "labels", "assignee", "title", "due_date"]
+
 # show_my_issues = true
 
 # An action has a slug (lowercase words joined by dashes, like

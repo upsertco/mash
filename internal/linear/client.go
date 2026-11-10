@@ -273,8 +273,8 @@ func (c *Client) allPages(ctx context.Context, source model.Source) (IssuesResul
 	}
 }
 
-// Activity is the status changes and comments on one issue (by uuid or
-// identifier).
+// Activity is every change and comment on one issue (by uuid or
+// identifier). The app keeps the kinds of change config asks for.
 func (c *Client) Activity(ctx context.Context, issueID string) (model.Activity, error) {
 	body, err := c.post(ctx, activityQuery, map[string]any{"id": issueID}, anyFailure)
 	if err != nil {

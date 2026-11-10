@@ -379,25 +379,29 @@ func (b *builder) activity(l *lines) {
 		return
 	}
 
-	prevStatus := false
+	prevChange := false
 	for _, e := range a.Entries {
-		switch {
-		case e.Status != nil:
-			// A run of status changes stays together; comments get room.
-			if !prevStatus {
-				l.gap()
-			}
-			prevStatus = true
-			s := e.Status
-			l.text(Dim.Render("• ")+CleanLine(e.Actor)+
-				Dim.Render(" moved it from ")+StateStyle(s.FromType, s.FromColor).Render(CleanLine(s.From))+
-				Dim.Render(" to ")+StateStyle(s.ToType, s.ToColor).Render(CleanLine(s.To))+
-				Dim.Render("  "+b.ago(e.At)), 0)
-		case e.Comment != nil:
-			prevStatus = false
+		if e.Comment != nil {
+			prevChange = false
 			l.gap()
 			b.comment(l, *a, e, *e.Comment)
+			continue
 		}
+		// A run of changes stays together; comments get room.
+		if !prevChange {
+			l.gap()
+		}
+		prevChange = true
+		var what string
+		switch {
+		case e.Status != nil:
+			s := e.Status
+			what = Dim.Render(" moved it from ") + StateStyle(s.FromType, s.FromColor).Render(CleanLine(s.From)) +
+				Dim.Render(" to ") + StateStyle(s.ToType, s.ToColor).Render(CleanLine(s.To))
+		case e.Change != nil:
+			what = b.changeText(*e.Change)
+		}
+		l.text(Dim.Render("• ")+CleanLine(e.Actor)+what+Dim.Render("  "+b.ago(e.At)), 0)
 	}
 }
 

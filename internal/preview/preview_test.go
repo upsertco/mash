@@ -317,6 +317,52 @@ func TestActivityStatusChangesAndComments(t *testing.T) {
 	}
 }
 
+func TestActivityChangesRead(t *testing.T) {
+	ch := func(c model.Change) model.Entry {
+		return model.Entry{At: "2026-11-04T11:00:00.000Z", Actor: "Ada", Change: &c}
+	}
+	for _, tc := range []struct {
+		change model.Change
+		want   string
+	}{
+		{model.Change{Event: model.EventCreated}, "Ada created it"},
+		{model.Change{Event: model.EventLabels, Added: []string{"Bug", "NA"}, Removed: []string{"Triage"}},
+			"Ada added labels Bug, NA and removed label Triage"},
+		{model.Change{Event: model.EventRelations, Added: []string{"related to PMS-1, PMS-2", "blocked by PMS-3"}},
+			"Ada linked it as related to PMS-1, PMS-2; blocked by PMS-3"},
+		{model.Change{Event: model.EventAssignee, To: "Bob"}, "Ada assigned it to Bob"},
+		{model.Change{Event: model.EventAssignee, From: "Bob", To: "Cy"}, "Ada reassigned it from Bob to Cy"},
+		{model.Change{Event: model.EventAssignee, From: "Bob"}, "Ada unassigned Bob"},
+		{model.Change{Event: model.EventPriority, ToPriority: 2}, "Ada set the priority to High"},
+		{model.Change{Event: model.EventPriority, FromPriority: 4, ToPriority: 1}, "Ada changed the priority from Low to Urgent"},
+		{model.Change{Event: model.EventPriority, FromPriority: 3}, "Ada removed the priority"},
+		{model.Change{Event: model.EventTeam, From: "ONC", To: "PMS"}, "Ada moved it from team ONC to PMS"},
+		{model.Change{Event: model.EventDueDate, To: "2026-11-12"}, "Ada set the due date to Nov 12"},
+		{model.Change{Event: model.EventDueDate, From: "2027-01-02"}, "Ada removed the due date"},
+		{model.Change{Event: model.EventSLA, To: "2026-11-12T18:44:48Z"}, "Ada set the SLA to breach Nov 12, 6:44 PM"},
+		{model.Change{Event: model.EventProject, From: "A"}, "Ada removed it from project A"},
+		{model.Change{Event: model.EventTitle, From: "old", To: "new"}, "Ada renamed it to “new”"},
+		{model.Change{Event: model.EventAttachments, To: "PR #12"}, "Ada attached “PR #12”"},
+		{model.Change{Event: model.EventArchived, To: "auto-closed"}, "Ada closed it automatically"},
+	} {
+		in := testInput(testIssue(), 100, 30)
+		in.Activity = ActivityView{State: ActivityReady, Activity: &model.Activity{Entries: []model.Entry{ch(tc.change)}}}
+		body := plain(Build(in).Body)
+		if indexOf(body, "• "+tc.want+"  1h ago") < 0 {
+			t.Errorf("%s: no %q in %q", tc.change.Event, tc.want, body)
+		}
+	}
+
+	// Priorities wear their colors.
+	in := testInput(testIssue(), 100, 30)
+	in.Activity = ActivityView{State: ActivityReady, Activity: &model.Activity{Entries: []model.Entry{
+		ch(model.Change{Event: model.EventPriority, ToPriority: 1}),
+	}}}
+	if d := Build(in); !strings.Contains(strings.Join(d.Body, "\n"), Red.Render("Urgent")) {
+		t.Error("urgent isn't red")
+	}
+}
+
 func TestReactTargetIsHighlighted(t *testing.T) {
 	in := testInput(testIssue(), 60, 30)
 	in.Activity = ActivityView{State: ActivityReady, Activity: testActivity()}

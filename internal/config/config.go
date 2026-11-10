@@ -62,6 +62,9 @@ type File struct {
 	// The emoji offered when you react to a comment (e), in order; up to
 	// nine, picked with 1-9. A name ("+1", "tada") or the emoji itself.
 	Reactions []string `toml:"reactions"`
+	// Which changes the preview's activity shows, such as "status" or
+	// "labels". Comments always show. [] shows only comments.
+	Activity []model.Event `toml:"activity"`
 }
 
 // DefaultFile is the config you get with no file.
@@ -70,6 +73,7 @@ func DefaultFile() File {
 		ShowMyIssues:   true,
 		RefreshSeconds: 120,
 		Reactions:      emoji.Defaults(),
+		Activity:       model.DefaultEvents(),
 	}
 }
 
@@ -259,6 +263,14 @@ func validate(file File) (Config, error) {
 			}
 		}
 	}
+	for i, ev := range file.Activity {
+		if !slices.Contains(model.AllEvents, ev) {
+			return Config{}, fmt.Errorf("activity: unknown event %q; use %s", ev, eventNames())
+		}
+		if slices.Contains(file.Activity[:i], ev) {
+			return Config{}, fmt.Errorf("activity: %q is listed twice", ev)
+		}
+	}
 	if len(file.Reactions) > MaxReactions {
 		return Config{}, fmt.Errorf("reactions: at most %d (one per number key), got %d", MaxReactions, len(file.Reactions))
 	}
@@ -298,6 +310,14 @@ func columnNames() string {
 	names := make([]string, len(model.AllColumns))
 	for i, c := range model.AllColumns {
 		names[i] = string(c)
+	}
+	return strings.Join(names, ", ")
+}
+
+func eventNames() string {
+	names := make([]string, len(model.AllEvents))
+	for i, e := range model.AllEvents {
+		names[i] = string(e)
 	}
 	return strings.Join(names, ", ")
 }

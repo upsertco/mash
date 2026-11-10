@@ -109,14 +109,6 @@ type person struct {
 	DisplayName string `json:"displayName"`
 }
 
-type historyNode struct {
-	CreatedAt string     `json:"createdAt"`
-	Actor     *person    `json:"actor"`
-	BotActor  *named     `json:"botActor"`
-	FromState *stateNode `json:"fromState"`
-	ToState   *stateNode `json:"toState"`
-}
-
 type commentNode struct {
 	ID           string  `json:"id"`
 	Body         string  `json:"body"`
@@ -579,7 +571,10 @@ func decodeActivity(body []byte) (model.Activity, error) {
 	var data struct {
 		Viewer idOnly `json:"viewer"`
 		Issue  *struct {
-			History struct {
+			CreatedAt string  `json:"createdAt"`
+			Creator   *person `json:"creator"`
+			BotActor  *named  `json:"botActor"`
+			History   struct {
 				Nodes []historyNode `json:"nodes"`
 			} `json:"history"`
 			Comments struct {
@@ -596,31 +591,13 @@ func decodeActivity(body []byte) (model.Activity, error) {
 	}
 	comments := issue.Comments.Nodes
 
-	// Top level: status changes and comments that start a thread.
+	// Top level: changes and comments that start a thread.
 	var top []model.Entry
+	if issue.CreatedAt != "" {
+		top = append(top, createdEntry(issue.CreatedAt, issue.Creator, issue.BotActor))
+	}
 	for _, h := range issue.History.Nodes {
-		from, to := h.FromState, h.ToState
-		if from == nil || to == nil {
-			continue
-		}
-		actor := "Linear"
-		if h.Actor != nil {
-			actor = h.Actor.DisplayName
-		} else if h.BotActor != nil {
-			actor = h.BotActor.nameOr("Linear")
-		}
-		top = append(top, model.Entry{
-			At:    h.CreatedAt,
-			Actor: actor,
-			Status: &model.StatusChange{
-				From:      from.Name,
-				FromType:  model.ParseStateType(from.Type),
-				FromColor: colors.ParseHex(from.Color),
-				To:        to.Name,
-				ToType:    model.ParseStateType(to.Type),
-				ToColor:   colors.ParseHex(to.Color),
-			},
-		})
+		top = append(top, h.entries()...)
 	}
 	for _, c := range comments {
 		if _, ok := threadRoot(comments, c); !ok {
