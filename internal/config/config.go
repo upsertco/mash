@@ -149,7 +149,7 @@ func (c Config) BoundAction(msg tea.KeyPressMsg) (string, bool) {
 
 // BuiltinActions are the slugs of the actions ltui implements itself. They
 // can't be redefined, but they can be bound to keys or unbound.
-var BuiltinActions = []string{"assign", "status", "comment", "reply", "react"}
+var BuiltinActions = []string{"assign", "status", "team", "comment", "reply", "react"}
 
 // DefaultActions are the actions you get unless you replace them (same
 // slug) or turn them off.

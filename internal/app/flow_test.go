@@ -201,6 +201,40 @@ func TestAPickerThatDataOpenedIgnoresAQuickEnterAndTheSummaryToo(t *testing.T) {
 	}
 }
 
+func TestTMovesTheIssueToAPickedTeam(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	h.client.now = model.IssueNow{TeamID: "pms", TeamKey: "PMS", StateID: "s-triage", StateName: "Triage", StateType: model.StateTriage}
+	h.client.teams = []model.Team{{ID: "pms", Key: "PMS", Name: "PMS"}, {ID: "int", Key: "INT", Name: "Integrations"}}
+	h.client.choices["int"] = model.TeamChoices{
+		States: []model.State{{ID: "i-triage", Name: "Triage", Type: model.StateTriage}},
+	}
+	h.keys("T")
+	if h.m.mode != modePick || h.m.pick == nil || !h.m.pick.forRun {
+		t.Fatalf("mode %v, status %q", h.m.mode, h.m.status.Text)
+	}
+	h.clock = h.clock.Add(time.Second)
+	h.typeText("integ")
+	h.keys("enter")
+	h.clock = h.clock.Add(time.Second)
+	if h.m.mode != modeSummary {
+		t.Fatalf("mode %v, status %q", h.m.mode, h.m.status.Text)
+	}
+	h.wantScreen("team → INT")
+	h.keys("enter")
+	if len(h.client.applied) != 1 || *h.client.applied[0].TeamID != "int" || len(h.client.applied[0].AddLabelIDs) != 0 {
+		t.Fatalf("applied = %+v", h.client.applied)
+	}
+	if !strings.HasPrefix(h.m.status.Text, "✓ team: PMS-1") {
+		t.Fatalf("status = %q", h.m.status.Text)
+	}
+}
+
+func TestTeamIsInTheMenu(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	h.keys("space")
+	h.wantScreen("team…")
+}
+
 func TestEscOnARunsPickerCancelsTheAction(t *testing.T) {
 	h := loaded(t, testConfig(t, ""), issue(1, "A"))
 	h.client.now = model.IssueNow{TeamID: "pms", StateID: "s-triage"}

@@ -198,16 +198,16 @@ action = "triage"
 key = "e"
 action = "blocked"
 `)
-	// Defaults a S R remain, then the new t and the replaced e: 5 in all.
+	// Defaults a S T R remain, then the new t and the replaced e: 6 in all.
 	var got []string
 	for _, b := range cfg.Bindings {
 		got = append(got, b.Key.String()+"="+b.Action)
 	}
-	if want := []string{"a=assign", "S=status", "R=reply", "t=triage", "e=blocked"}; !slices.Equal(got, want) {
+	if want := []string{"a=assign", "S=status", "T=team", "R=reply", "t=triage", "e=blocked"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if plain := parseOK(t, ""); len(plain.Bindings) != 5 {
-		t.Errorf("got %d default bindings, want 5", len(plain.Bindings))
+	if plain := parseOK(t, ""); len(plain.Bindings) != 6 {
+		t.Errorf("got %d default bindings, want 6", len(plain.Bindings))
 	}
 }
 
@@ -390,7 +390,7 @@ func TestSampleExamplesParse(t *testing.T) {
 	if got, want := slugs(cfg.Actions), []string{"misrouted", "blocked", "triage", "worktree", "open", "copy-id"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v\n%s", got, want, src)
 	}
-	if len(cfg.File.Tabs) != 2 || len(cfg.File.Columns) != 1 || len(cfg.File.Sort) != 1 || len(cfg.Bindings) != 6 {
+	if len(cfg.File.Tabs) != 2 || len(cfg.File.Columns) != 1 || len(cfg.File.Sort) != 1 || len(cfg.Bindings) != 7 {
 		t.Errorf("examples didn't all switch on:\n%s", src)
 	}
 }

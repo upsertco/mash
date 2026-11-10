@@ -126,6 +126,9 @@ func (m *Model) onMenuKey(msg tea.KeyPressMsg) {
 	}
 }
 
+// teamAction is the built-in "team": move the issue to a team you pick.
+var teamAction = action.Action{Slug: "team", Steps: []action.Step{{Kind: action.StepAsk, Ask: action.AskTeam}}}
+
 // startAction runs the action named name on the selected issue, from the
 // menu or a keybinding.
 func (m *Model) startAction(name string) {
@@ -139,6 +142,11 @@ func (m *Model) startAction(name string) {
 		return
 	case "status":
 		m.startPick(picker.Status)
+		return
+	case "team":
+		// Like an action that asks for a team: the picker, then the
+		// summary of what the move changes (status, labels, cycle).
+		m.beginRun(teamAction)
 		return
 	case "comment":
 		m.startComment()
