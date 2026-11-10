@@ -240,17 +240,18 @@ func drawMessage(s *screen, r rect, y int, text string, st lipgloss.Style) int {
 }
 
 func priorityText(p uint8) (string, lipgloss.Style) {
+	st := preview.PriorityStyle(p)
 	switch p {
 	case 1:
-		return "!!!", errStyle
+		return "!!!", st
 	case 2:
-		return "!! ", lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(209))
+		return "!! ", st
 	case 3:
-		return "!  ", plainStyle
+		return "!  ", st
 	case 4:
-		return "·  ", dim
+		return "·  ", st
 	}
-	return "   ", none
+	return "   ", st
 }
 
 // cell is what one column shows for an issue, and how it looks, cleaned

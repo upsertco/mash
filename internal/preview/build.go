@@ -185,16 +185,16 @@ type field struct {
 
 // priorityField is Linear's priority as a field; false for "no priority".
 func priorityField(p uint8) (field, bool) {
-	plain := lipgloss.NewStyle()
+	st := PriorityStyle(p)
 	switch p {
 	case 1:
-		return field{Icons.Urgent, "Urgent", ErrText, ErrText}, true
+		return field{Icons.Urgent, "Urgent", st, st}, true
 	case 2:
-		return field{Icons.High, "High", plain, Dim}, true
+		return field{Icons.High, "High", st, st}, true
 	case 3:
-		return field{Icons.Medium, "Medium", plain, Dim}, true
+		return field{Icons.Medium, "Medium", st, st}, true
 	case 4:
-		return field{Icons.Low, "Low", plain, Dim}, true
+		return field{Icons.Low, "Low", st, st}, true
 	}
 	return field{}, false
 }

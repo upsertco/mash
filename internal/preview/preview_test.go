@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
 
 	"github.com/delianides/linear-tui/internal/images"
@@ -137,9 +138,29 @@ func TestFieldsWrapAndShowPrioritySLAAndMore(t *testing.T) {
 	if len(d.Pinned) < 6 {
 		t.Errorf("fields didn't wrap:\n%s", all)
 	}
-	// An urgent SLA is in the error color.
-	if !strings.Contains(strings.Join(d.Pinned, ""), ErrText.Render("3h 30m left")) {
-		t.Errorf("SLA isn't in the error color")
+	// An SLA under a day is red, and so is an urgent priority.
+	joined := strings.Join(d.Pinned, "")
+	if !strings.Contains(joined, Red.Render("3h 30m left")) {
+		t.Errorf("SLA isn't red")
+	}
+	if !strings.Contains(joined, Red.Render("Urgent")) {
+		t.Errorf("urgent priority isn't red")
+	}
+}
+
+func TestPriorityColors(t *testing.T) {
+	for _, tc := range []struct {
+		p    uint8
+		want lipgloss.Style
+	}{
+		{1, Red}, {2, Yellow}, {3, Green}, {4, Dim},
+	} {
+		if got := PriorityStyle(tc.p).Render("x"); got != tc.want.Render("x") {
+			t.Errorf("PriorityStyle(%d) = %q, want %q", tc.p, got, tc.want.Render("x"))
+		}
+	}
+	if got := PriorityStyle(0).Render("x"); got != "x" {
+		t.Errorf("no priority should be plain, got %q", got)
 	}
 }
 

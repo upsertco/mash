@@ -37,16 +37,40 @@ var Icons = struct {
 	Low:       "\U000F08BC",
 }
 
+// The traffic-light colors SLAs and priorities share. Saturated, so they
+// stand out from the rest of the text; the same as the cmux SLA pills.
+var (
+	Red    = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF3B30"))
+	Yellow = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFCC00"))
+	Green  = lipgloss.NewStyle().Foreground(lipgloss.Color("#34C759"))
+)
+
 // SLAStyle colors an SLA by how close it is: green over 2 days left,
 // yellow 1 to 2 days, red under a day or breached.
 func SLAStyle(b issuesort.SLABand) lipgloss.Style {
 	switch b {
 	case issuesort.SLARed:
-		return ErrText
+		return Red
 	case issuesort.SLAYellow:
-		return lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(221))
+		return Yellow
 	}
-	return lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(114))
+	return Green
+}
+
+// PriorityStyle colors Linear's priority: urgent red, high yellow, medium
+// green, low gray. No priority is plain.
+func PriorityStyle(p uint8) lipgloss.Style {
+	switch p {
+	case 1:
+		return Red
+	case 2:
+		return Yellow
+	case 3:
+		return Green
+	case 4:
+		return Dim
+	}
+	return lipgloss.NewStyle()
 }
 
 // StateShape is a shape for each kind of status, like Linear's.
