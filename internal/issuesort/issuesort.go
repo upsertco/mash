@@ -162,12 +162,35 @@ func ParseISO(s string) (t time.Time, ok bool) {
 	return time.Date(n[0], time.Month(n[1]), n[2], n[3], n[4], n[5], 0, time.UTC), true
 }
 
+// SLABand is how close an SLA is to running out; it picks the SLA's color.
+type SLABand int
+
+const (
+	// More than 2 days left: green.
+	SLAGreen SLABand = iota
+	// 1 to 2 days left: yellow.
+	SLAYellow
+	// Under a day left, or breached: red.
+	SLARed
+)
+
+// BandFor is the band for an SLA with `left` seconds to go (negative once
+// it's breached).
+func BandFor(left int64) SLABand {
+	switch {
+	case left < 86400:
+		return SLARed
+	case left <= 2*86400:
+		return SLAYellow
+	}
+	return SLAGreen
+}
+
 // SLA is an SLA as the preview shows it.
 type SLA struct {
 	// "2d 4h left", "5h 12m left", "breached 3h 0m ago".
 	Text string
-	// Breached, or under 24h left.
-	Urgent bool
+	Band SLABand
 }
 
 // SLAText describes an SLA that runs out at breachesAt, as of now. ok is
@@ -195,7 +218,7 @@ func SLAText(breachesAt string, now time.Time) (sla SLA, ok bool) {
 		span = fmt.Sprintf("%dm", mins)
 	}
 	if left < 0 {
-		return SLA{Text: "breached " + span + " ago", Urgent: true}, true
+		return SLA{Text: "breached " + span + " ago", Band: SLARed}, true
 	}
-	return SLA{Text: span + " left", Urgent: left < 86400}, true
+	return SLA{Text: span + " left", Band: BandFor(left)}, true
 }

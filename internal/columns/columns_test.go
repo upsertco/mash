@@ -36,6 +36,11 @@ func TestSLATimeLeftSoonBreachedNone(t *testing.T) {
 		state SLAState
 	}{
 		{"2026-11-06T16:00:00.000Z", "2d 4h", SLAOK},
+		{"2026-11-06T12:01:00.000Z", "2d 0h", SLAOK},   // just over 2 days
+		{"2026-11-06T12:00:00.000Z", "2d 0h", SLAWarn}, // exactly 2 days
+		{"2026-11-05T18:00:00.000Z", "1d 6h", SLAWarn},
+		{"2026-11-05T12:00:00.000Z", "1d 0h", SLAWarn}, // exactly 24h
+		{"2026-11-05T11:59:00.000Z", "23h 59m", SLASoon},
 		{"2026-11-04T15:12:00.000Z", "3h 12m", SLASoon},
 		{"2026-11-04T07:00:00.000Z", "breached 5h", SLABreached},
 	} {

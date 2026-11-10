@@ -226,11 +226,8 @@ func (b *builder) fields(l *lines) {
 		list = append(list, field{Icons.Cycle, issue.Cycle, plain, Dim})
 	}
 	if sla, ok := issuesort.SLAText(issue.SLABreachesAt, b.in.Now); ok {
-		f := field{Icons.SLA, sla.Text, plain, Dim}
-		if sla.Urgent {
-			f.style, f.iconStyle = ErrText, ErrText
-		}
-		list = append(list, f)
+		st := SLAStyle(sla.Band)
+		list = append(list, field{Icons.SLA, sla.Text, st, st})
 	}
 
 	var row strings.Builder

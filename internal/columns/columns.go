@@ -130,7 +130,10 @@ func Ago(iso string, now time.Time) string {
 type SLAState int
 
 const (
+	// More than 2 days left.
 	SLAOK SLAState = iota
+	// 1 to 2 days left.
+	SLAWarn
 	// Under 24h left.
 	SLASoon
 	SLABreached
@@ -165,8 +168,11 @@ func SLAText(breachesAt string, now time.Time) (sla SLA, ok bool) {
 		text = fmt.Sprintf("%dm", mins)
 	}
 	state := SLAOK
-	if left < 86400 {
+	switch issuesort.BandFor(left) {
+	case issuesort.SLARed:
 		state = SLASoon
+	case issuesort.SLAYellow:
+		state = SLAWarn
 	}
 	return SLA{Text: text, State: state}, true
 }

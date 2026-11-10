@@ -32,7 +32,7 @@ func TestTheListLoadsAndTheSelectionMoves(t *testing.T) {
 	h.wantScreen("▌ PMS-1")
 	h.send(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
 	h.wantScreen("▌ PMS-2")
-	h.wantScreen(" /  filter ")
+	h.wantScreen(" / filter ")
 }
 
 func TestAStaleRefreshIsIgnored(t *testing.T) {
@@ -321,7 +321,7 @@ func TestEnterReadsTheIssueFullScreenAndFetchesItsActivityOnceSettled(t *testing
 	h.client.activity = map[string]model.Activity{"u1": withComments()}
 	h.keys("enter")
 	h.wantScreen("Readable title")
-	h.wantScreen(" esc  back to list ")
+	h.wantScreen(" esc back to list ")
 	if h.client.called("Activity") != 0 {
 		t.Fatal("fetched before the selection settled")
 	}
@@ -331,7 +331,7 @@ func TestEnterReadsTheIssueFullScreenAndFetchesItsActivityOnceSettled(t *testing
 	}
 	h.wantScreen("First comment")
 	h.keys("esc")
-	h.wantScreen(" /  filter ")
+	h.wantScreen(" / filter ")
 }
 
 func TestAnActivityWaitForAnIssueYouMovedPastIsIgnored(t *testing.T) {
@@ -432,7 +432,7 @@ func TestACommentIsWrittenConfirmedAndPosted(t *testing.T) {
 	}
 	h.wantScreen(" Comment on PMS-1 ")
 	h.wantScreen("Looks good")
-	h.wantScreen(" enter  post ")
+	h.wantScreen(" enter post ")
 	// Put away: kept as a draft, which c opens again.
 	h.keys("esc")
 	h.wantStatus("draft kept; c opens it again")
@@ -474,7 +474,7 @@ func TestAReplyGoesToTheThreadsFirstComment(t *testing.T) {
 	if h.m.mode != modeReply {
 		t.Fatalf("mode %v, status %q", h.m.mode, h.m.status.Text)
 	}
-	h.wantScreen(" enter  reply to it ")
+	h.wantScreen(" enter reply to it ")
 	h.keys("enter")
 	h.writeEditor("Me too", nil)
 	h.wantScreen(" Reply on PMS-1 ")

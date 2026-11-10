@@ -158,19 +158,18 @@ func (m *Model) drawMenu(s *screen) {
 		}
 		e := shown[i]
 		on := i == m.menuChoice
-		bg := none
+		name := none
 		if on {
-			bg = none.Background(selBg)
-			s.fill(list.x, y, list.w, 1, bg)
-			s.print(list.x, y, 1, "▌", bg.Foreground(accent))
+			name = selText
+			s.print(list.x, y, 1, "▌", none.Foreground(accent))
 		}
 		if e.Builtin {
-			s.print(list.x+3, y, list.w-3, e.Slug+"…", bg.Bold(on))
+			s.print(list.x+3, y, list.w-3, e.Slug+"…", name)
 			continue
 		}
-		s.print(list.x+3, y, list.w-3, e.Slug, bg.Bold(on))
+		s.print(list.x+3, y, list.w-3, e.Slug, name)
 		descCol := 3 + nameW + 2
-		s.print(list.x+descCol, y, list.w-descCol, e.Description, bg.Foreground(dim.GetForeground()))
+		s.print(list.x+descCol, y, list.w-descCol, e.Description, dim)
 	}
 }
 
@@ -233,25 +232,23 @@ func (m *Model) drawPicker(s *screen) {
 		o := v.options[i]
 		y := list.y + i - first
 		on := i == p.choice
-		bg := none
 		if on {
-			bg = none.Background(selBg)
-			s.fill(list.x, y, list.w, 1, bg)
-			s.print(list.x, y, 1, "▌", bg.Foreground(accent))
+			s.print(list.x, y, 1, "▌", none.Foreground(accent))
 		}
+		// A status keeps its color; anything else is bold white when picked.
 		label := none
-		if p.kind == picker.Status {
-			label = preview.StateStyle(o.StateType, o.Color)
-		}
 		if on {
-			label = label.Background(selBg)
+			label = selText
 		}
-		end, _ := s.print(list.x+3, y, list.w-3, o.Label, label.Bold(on))
+		if p.kind == picker.Status {
+			label = preview.StateStyle(o.StateType, o.Color).Bold(on)
+		}
+		end, _ := s.print(list.x+3, y, list.w-3, o.Label, label)
 		if o.Detail != "" {
-			end, _ = s.print(end, y, list.x+list.w-end, "  "+o.Detail, bg.Foreground(dim.GetForeground()))
+			end, _ = s.print(end, y, list.x+list.w-end, "  "+o.Detail, dim)
 		}
 		if o.Current && end-list.x+6 < list.w {
-			s.print(list.x+list.w-4, y, 3, "now", bg.Foreground(accent))
+			s.print(list.x+list.w-4, y, 3, "now", none.Foreground(accent))
 		}
 	}
 }

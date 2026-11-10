@@ -6,6 +6,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/delianides/linear-tui/internal/colors"
+	"github.com/delianides/linear-tui/internal/issuesort"
 	"github.com/delianides/linear-tui/internal/model"
 )
 
@@ -34,6 +35,18 @@ var Icons = struct {
 	High:      "\U000F08BE",
 	Medium:    "\U000F08BD",
 	Low:       "\U000F08BC",
+}
+
+// SLAStyle colors an SLA by how close it is: green over 2 days left,
+// yellow 1 to 2 days, red under a day or breached.
+func SLAStyle(b issuesort.SLABand) lipgloss.Style {
+	switch b {
+	case issuesort.SLARed:
+		return ErrText
+	case issuesort.SLAYellow:
+		return lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(221))
+	}
+	return lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(114))
 }
 
 // StateShape is a shape for each kind of status, like Linear's.

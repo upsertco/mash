@@ -149,18 +149,41 @@ func TestSLAText(t *testing.T) {
 	before := func(secs int64) time.Time { return ts.Add(-time.Duration(secs) * time.Second) }
 
 	far, _ := SLAText(at, before(2*86400+4*3600+59))
-	if far.Text != "2d 4h left" || far.Urgent {
+	if far.Text != "2d 4h left" || far.Band != SLAGreen {
 		t.Errorf("far = %+v", far)
 	}
+	mid, _ := SLAText(at, before(30*3600))
+	if mid.Text != "1d 6h left" || mid.Band != SLAYellow {
+		t.Errorf("mid = %+v", mid)
+	}
 	near, _ := SLAText(at, before(5*3600+12*60))
-	if near.Text != "5h 12m left" || !near.Urgent {
+	if near.Text != "5h 12m left" || near.Band != SLARed {
 		t.Errorf("near = %+v", near)
 	}
 	past, _ := SLAText(at, ts.Add(3*time.Hour))
-	if past.Text != "breached 3h 0m ago" || !past.Urgent {
+	if past.Text != "breached 3h 0m ago" || past.Band != SLARed {
 		t.Errorf("past = %+v", past)
 	}
 	if _, ok := SLAText("", ts); ok {
 		t.Error("no SLA should give ok = false")
+	}
+}
+
+func TestBandFor(t *testing.T) {
+	for _, tc := range []struct {
+		left int64
+		want SLABand
+	}{
+		{-60, SLARed},
+		{0, SLARed},
+		{86400 - 1, SLARed},
+		{86400, SLAYellow},     // exactly 24h
+		{2 * 86400, SLAYellow}, // exactly 2 days
+		{2*86400 + 1, SLAGreen},
+		{10 * 86400, SLAGreen},
+	} {
+		if got := BandFor(tc.left); got != tc.want {
+			t.Errorf("BandFor(%d) = %d, want %d", tc.left, got, tc.want)
+		}
 	}
 }

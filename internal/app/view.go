@@ -18,10 +18,12 @@ import (
 
 // 256-color palette indices; they read well on dark terminals.
 var (
-	accent     = preview.Accent // purple
-	dim        = preview.Dim
-	errStyle   = preview.ErrText
-	selBg      = lipgloss.ANSIColor(236)
+	accent   = preview.Accent // purple
+	dim      = preview.Dim
+	errStyle = preview.ErrText
+	selBg    = lipgloss.ANSIColor(236)
+	// The picked row in the action menu and the pickers.
+	selText    = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(15)).Bold(true)
 	idStyle    = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(75)) // blue
 	okStyle    = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(114))
 	plainStyle = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(250))
@@ -29,7 +31,7 @@ var (
 	accentText = lipgloss.NewStyle().Foreground(accent)
 	// The active tab, the emoji under the cursor.
 	invertStyle = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(0)).Background(accent).Bold(true)
-	keyStyle    = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(0)).Background(lipgloss.ANSIColor(244))
+	keyStyle    = selText // footer keys
 	none        = lipgloss.NewStyle()
 )
 
@@ -274,12 +276,14 @@ func rawCell(c model.Column, issue model.Issue, selected bool, now time.Time) (s
 			return "", plainStyle
 		}
 		switch sla.State {
-		case columns.SLASoon:
-			return sla.Text, errStyle
 		case columns.SLABreached:
-			return sla.Text, errStyle.Bold(true)
+			return sla.Text, preview.SLAStyle(issuesort.SLARed).Bold(true)
+		case columns.SLASoon:
+			return sla.Text, preview.SLAStyle(issuesort.SLARed)
+		case columns.SLAWarn:
+			return sla.Text, preview.SLAStyle(issuesort.SLAYellow)
 		}
-		return sla.Text, plainStyle
+		return sla.Text, preview.SLAStyle(issuesort.SLAGreen)
 	case model.ColAge:
 		return columns.Ago(issue.CreatedAt, now), plainStyle
 	case model.ColUpdated:
@@ -377,8 +381,8 @@ type hints struct {
 }
 
 func (h *hints) put(key, label string) {
-	end, _ := h.s.print(h.col, h.y, h.s.w-h.col, " "+key+" ", keyStyle)
-	h.col, _ = h.s.print(end, h.y, h.s.w-end, " "+label+"  ", dim)
+	end, _ := h.s.print(h.col, h.y, h.s.w-h.col, key, keyStyle)
+	h.col, _ = h.s.print(end, h.y, h.s.w-end, " "+label+"   ", dim)
 }
 
 func (m *Model) loadingActive() bool {
