@@ -309,7 +309,7 @@ func (m *Model) postComment() {
 		return
 	}
 	m.drafts[c.key] = text
-	body := mention.ToLinear(text, c.org, m.knownHandle)
+	body := mention.ToLinear(mention.IssueNumbers(text, c.teamKey), c.org, m.knownHandle)
 	job := commentedMsg{key: c.key, uuid: c.uuid, updatedAt: c.updatedAt, identifier: c.note.Identifier, parentID: c.parentID}
 	ctx, client := m.ctx, m.client
 	m.spawn(func() tea.Msg {

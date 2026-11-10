@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/delianides/linear-tui/internal/mention"
 	"github.com/delianides/linear-tui/internal/model"
@@ -80,8 +81,23 @@ func (m *Model) composeGeometry() (outer rect, textW int) {
 	areaH := composeMinRows
 	if c != nil {
 		areaH = c.area.Height()
+		if c.previewing {
+			areaH = min(max(len(m.previewLines(textW)), areaH), c.area.MaxHeight)
+		}
 	}
 	return m.centered(width, quote+areaH+2), textW
+}
+
+// previewLines is the text as it will look once posted: rendered
+// Markdown, with each @handle that will become a mention in bold and each
+// #number as the identifier it will become.
+func (m *Model) previewLines(w int) []string {
+	text := strings.TrimSpace(m.compose.area.Value())
+	if text == "" {
+		return []string{dim.Render("Nothing written yet.")}
+	}
+	text = mention.IssueNumbers(text, m.compose.teamKey)
+	return preview.MarkdownLines(mention.Bold(text, m.knownHandle), w, false)
 }
 
 // sizeCompose fits the text box to the comment box, before keys reach it,
@@ -104,28 +120,33 @@ func (m *Model) sizeCompose() {
 }
 
 // quoteLines is what the box shows above the text box for a reply: who
-// and when, the comment (cut to quoteRows), and a divider. nil for a new
-// comment.
+// and when, the comment rendered quietly (cut to quoteRows), and a
+// divider. nil for a new comment.
 func (m *Model) quoteLines(w int) []string {
 	c := m.compose
 	if c == nil || c.note.ReplyTo == nil {
 		return nil
 	}
 	r := c.note.ReplyTo
-	head := r.Author
+	head := quoteName.Render(r.Author)
 	if r.Ago != "" {
-		head += " · " + r.Ago
+		head += quoteText.Render(" · " + r.Ago)
 	}
-	body := wrapText(strings.TrimSpace(mention.FromLinear(r.Body)), w)
+	src := mention.Bold(mention.FromLinear(r.Body), nil)
+	body := preview.MarkdownLines(src, w, true)
+	for len(body) > 0 && strings.TrimSpace(ansi.Strip(body[len(body)-1])) == "" {
+		body = body[:len(body)-1]
+	}
 	if len(body) > quoteRows {
-		body = append(body[:quoteRows-1], "…")
+		body = append(body[:quoteRows-1], quoteText.Render("…"))
 	}
 	lines := append([]string{head}, body...)
-	return append(lines, strings.Repeat("─", w))
+	return append(lines, dim.Render(strings.Repeat("─", w)))
 }
 
 // drawCompose draws the comment box and, while there's something to
-// suggest, the list under the cursor.
+// suggest, the list under the cursor. Ctrl+R shows the text rendered in
+// place of the text box.
 func (m *Model) drawCompose(s *screen) {
 	c := m.compose
 	if c == nil || m.editing {
@@ -137,69 +158,36 @@ func (m *Model) drawCompose(s *screen) {
 	if c.parentID != "" {
 		title = " Reply · " + c.note.Identifier + " "
 	}
-	s.print(outer.x+2, outer.y, outer.w-2, title, titleStyle)
+	end, _ := s.print(outer.x+2, outer.y, outer.w-2, title, titleStyle)
+	if c.previewing {
+		s.print(end, outer.y, outer.x+outer.w-1-end, "· preview ", accentText)
+	}
 
 	x, y := outer.x+2, outer.y+1
-	quote := m.quoteLines(textW)
-	for i, l := range quote {
-		switch {
-		case i == 0:
-			// The author, bright; when, like the quote.
-			r := c.note.ReplyTo
-			end, _ := s.print(x, y, textW, r.Author, quoteName)
-			s.print(end, y, x+textW-end, strings.TrimPrefix(l, r.Author), quoteText)
-		case i == len(quote)-1:
-			s.print(x, y, textW, l, dim)
-		default:
-			printMentions(s, x, y, textW, l, quoteText, quoteName)
-		}
+	for _, l := range m.quoteLines(textW) {
+		s.block(x, y, textW, 1, l)
 		y++
 	}
-	areaH := c.area.Height()
-	s.block(x, y, textW, areaH, c.area.View())
-
 	m.composeCursor = nil
+	if c.previewing {
+		lines := m.previewLines(textW)
+		rows := outer.y + outer.h - 1 - y
+		if len(lines) > rows {
+			lines = append(lines[:max(0, rows-1)], dim.Render("…"))
+		}
+		for _, l := range lines {
+			s.block(x, y, textW, 1, l)
+			y++
+		}
+		return
+	}
+	s.block(x, y, textW, c.area.Height(), c.area.View())
 	if cur := c.area.Cursor(); cur != nil {
 		cur.Position.X += x
 		cur.Position.Y += y
 		m.composeCursor = cur
 		m.drawSuggestions(s, cur.Position.X, cur.Position.Y)
 	}
-}
-
-// printMentions prints a line with each @handle in name and the rest in
-// base.
-func printMentions(s *screen, x, y, w int, line string, base, name lipgloss.Style) {
-	end := x + w
-	rs := []rune(line)
-	from := 0
-	flush := func(to int, st lipgloss.Style) {
-		if to > from {
-			x, _ = s.print(x, y, max(0, end-x), string(rs[from:to]), st)
-		}
-		from = to
-	}
-	for i := 0; i < len(rs); i++ {
-		if rs[i] != '@' || (i > 0 && !strings.ContainsRune(" \t([{\"'", rs[i-1])) {
-			continue
-		}
-		j := i + 1
-		for j < len(rs) && isHandleRune(rs[j]) {
-			j++
-		}
-		if j == i+1 {
-			continue
-		}
-		flush(i, base)
-		flush(j, name)
-		i = j - 1
-	}
-	flush(len(rs), base)
-}
-
-func isHandleRune(r rune) bool {
-	return r == '.' || r == '_' || r == '-' ||
-		(r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r > 127
 }
 
 // ------------------------------------------------------------ keys
@@ -216,7 +204,16 @@ func (m *Model) onComposeKey(msg tea.KeyPressMsg) {
 	}
 	list, _ := m.suggestions()
 	open := m.suggesting()
+	if c.previewing && !is(msg, "ctrl+enter", "ctrl+s") {
+		// Back to writing; a key that types does so too.
+		c.previewing = false
+		if is(msg, "esc", "ctrl+r") {
+			return
+		}
+	}
 	switch {
+	case is(msg, "ctrl+r"):
+		c.previewing = true
 	case is(msg, "ctrl+enter", "ctrl+s"):
 		m.postComment()
 	case is(msg, "ctrl+e"):
@@ -316,7 +313,7 @@ type suggestion struct {
 // suggesting reports whether the list is showing.
 func (m *Model) suggesting() bool {
 	c := m.compose
-	if c == nil || c.token.Kind == mention.None {
+	if c == nil || c.previewing || c.token.Kind == mention.None {
 		return false
 	}
 	if c.token == c.closed && c.area.Line() == c.closedRow {

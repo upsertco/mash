@@ -14,6 +14,9 @@ const (
 	codeBg    = "236"
 	codeSpan  = "216"
 	linkColor = "75"
+	// RenderMuted's text, and its bold text.
+	mutedText   = "242"
+	mutedStrong = "15"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -21,7 +24,7 @@ func ptr[T any](v T) *T { return &v }
 // style is Glamour's dark style tuned for the preview pane: no outer
 // margin, headings without their "##" prefixes, accent-colored list markers,
 // checkboxes for tasks, a bar beside quotes and rules across the width.
-func style() ansi.StyleConfig {
+func style(muted bool) ansi.StyleConfig {
 	s := styles.DarkStyleConfig
 
 	// Flush with the pane: no margin, no blank line above or below, and the
@@ -72,6 +75,11 @@ func style() ansi.StyleConfig {
 		CenterSeparator: ptr("┼"),
 		ColumnSeparator: ptr("│"),
 		RowSeparator:    ptr("─"),
+	}
+	if muted {
+		s.Text = ansi.StylePrimitive{Color: ptr(mutedText)}
+		s.Strong = ansi.StylePrimitive{Color: ptr(mutedStrong), Bold: ptr(true)}
+		s.BlockQuote.Color = ptr(mutedText)
 	}
 	return s
 }

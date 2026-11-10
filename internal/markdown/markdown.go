@@ -60,6 +60,16 @@ func (Image) isBlock() {}
 // link labels show as their alt text, linked to the picture. Blank input
 // gives no blocks.
 func Render(src string, width int) ([]Block, error) {
+	return renderWith(src, width, false)
+}
+
+// RenderMuted is Render in quieter colors, for something quoted: text a
+// little darker than the rest of the screen, bold text bright.
+func RenderMuted(src string, width int) ([]Block, error) {
+	return renderWith(src, width, true)
+}
+
+func renderWith(src string, width int, muted bool) ([]Block, error) {
 	width = max(width, 1)
 	if strings.TrimSpace(src) == "" {
 		return nil, nil
@@ -70,7 +80,7 @@ func Render(src string, width int) ([]Block, error) {
 		goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
 		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
 	)
-	t := transformer{source: []byte(src)}
+	t := transformer{source: []byte(src), muted: muted}
 	doc := md.Parser().Parse(text.NewReader(t.source))
 	t.transform(doc)
 	return t.render(doc, width)
@@ -86,7 +96,7 @@ func (t *transformer) render(doc gast.Node, width int) ([]Block, error) {
 			InlineTableLinks: true,
 			// Soft breaks are already spaces; what's left are hard breaks.
 			PreserveNewLines: true,
-			Styles:           style(),
+			Styles:           style(t.muted),
 		}), 1000),
 	))
 	if err := r.Render(&out, t.source, doc); err != nil {
@@ -136,6 +146,8 @@ const noURL = "%"
 type transformer struct {
 	// The Markdown, plus the text of nodes the transform adds.
 	source []byte
+	// Quieter colors; see RenderMuted.
+	muted  bool
 	images []Image
 	// Each code block's lines, verbatim.
 	code [][]string

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/delianides/linear-tui/internal/linear"
 	"github.com/delianides/linear-tui/internal/model"
@@ -590,6 +591,87 @@ func TestTheQuoteShowsMentionsAsHandles(t *testing.T) {
 	h.wantScreen("│ ping @drew about it")
 	if strings.Contains(h.screen(), "profiles") {
 		t.Fatal("a profile link shows as a link")
+	}
+}
+
+func TestTheQuoteIsRenderedQuietly(t *testing.T) {
+	h := reading(t, "")
+	act := withComments()
+	act.Entries[0].Comment.Body = "**Summary:** fixed, thanks https://linear.app/x/profiles/drew\n\n- one\n- two"
+	h.client.activity["u1"] = act
+	h.keys("r")
+	h.keys("R", "k", "enter")
+	_, w := h.m.composeGeometry()
+	var plain []string
+	for _, l := range h.m.quoteLines(w) {
+		plain = append(plain, ansi.Strip(l))
+	}
+	got := strings.Join(plain, "\n")
+	for _, want := range []string{"ada · 1d ago", "Summary: fixed, thanks @drew", "• one"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("quote lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "**") {
+		t.Errorf("raw Markdown in the quote:\n%s", got)
+	}
+	// Darker text, the mention bright.
+	body := h.m.quoteLines(w)[1]
+	if !strings.Contains(body, "38;5;242m") || !strings.Contains(body, "1m@drew") {
+		t.Errorf("quote line = %q", body)
+	}
+}
+
+func TestABareNumberPostsAsAnIssueOnThisTeam(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	h.keys("c")
+	h.typeText("dup of #11701 ")
+	h.keys("esc") // the list for #11701
+	h.typeText("and #1 thing")
+	h.keys("ctrl+r")
+	h.wantScreen("dup of PMS-11701 and #1 thing")
+	h.keys("ctrl+enter")
+	if len(h.client.comments) != 1 || h.client.comments[0] != "u1||dup of PMS-11701 and #1 thing" {
+		t.Fatalf("comments = %v", h.client.comments)
+	}
+}
+
+func TestTheBoxsKeysFitAnEightyColumnTerminal(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	h.send(tea.WindowSizeMsg{Width: 80, Height: 24})
+	h.keys("c")
+	h.wantScreen(" esc save draft")
+}
+
+func TestCtrlRPreviewsTheComment(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	h.keys("c")
+	h.typeText("**hi** @ada and @zed")
+	h.keys("ctrl+r")
+	h.wantScreen(" Comment · PMS-1 · preview ")
+	h.wantScreen("hi @ada and @zed")
+	h.wantScreen(" esc/ctrl+r back to writing ")
+	// Only someone it will mention is bold.
+	_, w := h.m.composeGeometry()
+	line := strings.Join(h.m.previewLines(w), "")
+	if !strings.Contains(line, "1m@ada") || strings.Contains(line, "1m@zed") {
+		t.Errorf("preview = %q", line)
+	}
+	// esc goes back to writing, not away.
+	h.keys("esc")
+	if h.m.mode != modeCompose || h.m.compose.previewing {
+		t.Fatal("esc didn't go back to writing")
+	}
+	// Typing goes back to writing, and types.
+	h.keys("ctrl+r")
+	h.typeText("!")
+	if got := h.boxText(); got != "**hi** @ada and @zed!" || h.m.compose.previewing {
+		t.Fatalf("box = %q", got)
+	}
+	// It posts from the preview.
+	h.keys("ctrl+r", "ctrl+enter")
+	if len(h.client.comments) != 1 || !strings.HasPrefix(h.client.comments[0], "u1||**hi** https://linear.app/x/profiles/ada") {
+		t.Fatalf("comments = %v", h.client.comments)
 	}
 }
 

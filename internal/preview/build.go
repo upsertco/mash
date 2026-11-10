@@ -486,6 +486,7 @@ func (b *builder) reactions(l *lines, a model.Activity, c model.Comment) {
 type mdKey struct {
 	src   string
 	width int
+	muted bool
 }
 
 const mdCacheMax = 512
@@ -496,14 +497,22 @@ var mdCache = struct {
 }{m: map[mdKey][]markdown.Block{}}
 
 func render(src string, width int) []markdown.Block {
-	key := mdKey{src, width}
+	return renderCached(src, width, false)
+}
+
+func renderCached(src string, width int, muted bool) []markdown.Block {
+	key := mdKey{src, width, muted}
 	mdCache.Lock()
 	blocks, ok := mdCache.m[key]
 	mdCache.Unlock()
 	if ok {
 		return blocks
 	}
-	blocks, err := markdown.Render(src, width)
+	renderFn := markdown.Render
+	if muted {
+		renderFn = markdown.RenderMuted
+	}
+	blocks, err := renderFn(src, width)
 	if err != nil {
 		blocks = nil
 	}
@@ -551,4 +560,28 @@ func overlay(row, marker string, col, width int) string {
 		s += xansi.TruncateLeft(row, end, "")
 	}
 	return fit(s, width)
+}
+
+// MarkdownLines renders Markdown the way the preview does, as lines no
+// wider than width, for the comment box: a blank line between blocks and
+// each picture as a placeholder. muted renders it quieter (see
+// markdown.RenderMuted), for a quote.
+func MarkdownLines(src string, width int, muted bool) []string {
+	var out []string
+	for i, blk := range renderCached(src, width, muted) {
+		if i > 0 {
+			out = append(out, "")
+		}
+		switch blk := blk.(type) {
+		case markdown.Text:
+			out = append(out, blk.Lines...)
+		case markdown.Image:
+			alt := blk.Alt
+			if alt == "" {
+				alt = "image"
+			}
+			out = append(out, Dim.Render(xansi.Truncate("[image: "+alt+"]", width, "…")))
+		}
+	}
+	return out
 }

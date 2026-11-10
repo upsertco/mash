@@ -130,6 +130,23 @@ func ToLinear(body, org string, known func(string) (string, bool)) string {
 	if org == "" {
 		return body
 	}
+	return Replace(body, known, func(handle string) string {
+		return "https://linear.app/" + org + "/profiles/" + handle
+	})
+}
+
+// Bold writes each @handle known recognizes in bold Markdown, outside
+// code, so it stands out once rendered. known nil means any handle.
+func Bold(body string, known func(string) (string, bool)) string {
+	if known == nil {
+		known = func(h string) (string, bool) { return h, true }
+	}
+	return Replace(body, known, func(handle string) string { return "**@" + handle + "**" })
+}
+
+// Replace writes each @handle known recognizes as with(handle as known
+// spells it), leaving code (`…` and fenced blocks) alone.
+func Replace(body string, known func(string) (string, bool), with func(string) string) string {
 	lines := strings.Split(body, "\n")
 	fenced := false
 	for i, l := range lines {
@@ -138,13 +155,13 @@ func ToLinear(body, org string, known func(string) (string, bool)) string {
 			continue
 		}
 		if !fenced {
-			lines[i] = linkLine(l, org, known)
+			lines[i] = replaceLine(l, known, with)
 		}
 	}
 	return strings.Join(lines, "\n")
 }
 
-func linkLine(line, org string, known func(string) (string, bool)) string {
+func replaceLine(line string, known func(string) (string, bool), with func(string) string) string {
 	rs := []rune(line)
 	var b strings.Builder
 	inCode := false
@@ -176,7 +193,60 @@ func linkLine(line, org string, known func(string) (string, bool)) string {
 			b.WriteRune(r)
 			continue
 		}
-		b.WriteString("https://linear.app/" + org + "/profiles/" + handle)
+		b.WriteString(with(handle))
+		i = end - 1
+	}
+	return b.String()
+}
+
+// minIssueDigits is the fewest digits a bare #number needs to count as an
+// issue, so "#1 priority" stays text.
+const minIssueDigits = 3
+
+// IssueNumbers writes each bare #number as an identifier on the team key
+// ("#11701" → "PMS-11701"), which Linear links. Code is left alone, and so
+// is a number with letters after it ("#123abc") or fewer than
+// minIssueDigits digits. With no key, the text is returned as it is.
+func IssueNumbers(body, key string) string {
+	if key == "" {
+		return body
+	}
+	lines := strings.Split(body, "\n")
+	fenced := false
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			fenced = !fenced
+			continue
+		}
+		if !fenced {
+			lines[i] = numbersLine(l, key)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func numbersLine(line, key string) string {
+	rs := []rune(line)
+	var b strings.Builder
+	inCode := false
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		if r == '`' {
+			inCode = !inCode
+		}
+		if r != '#' || inCode || !boundary(rs, i) {
+			b.WriteRune(r)
+			continue
+		}
+		end := i + 1
+		for end < len(rs) && rs[end] >= '0' && rs[end] <= '9' {
+			end++
+		}
+		if end-i-1 < minIssueDigits || (end < len(rs) && unicode.IsLetter(rs[end])) {
+			b.WriteRune(r)
+			continue
+		}
+		b.WriteString(key + "-" + string(rs[i+1:end]))
 		i = end - 1
 	}
 	return b.String()

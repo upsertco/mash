@@ -39,6 +39,27 @@ func TestAt(t *testing.T) {
 	}
 }
 
+func TestBold(t *testing.T) {
+	known := func(h string) (string, bool) { return h, h == "ada" }
+	if got := Bold("@ada and @zed `@ada`", known); got != "**@ada** and @zed `@ada`" {
+		t.Errorf("known: %q", got)
+	}
+	if got := Bold("@ada and @zed", nil); got != "**@ada** and **@zed**" {
+		t.Errorf("any: %q", got)
+	}
+}
+
+func TestIssueNumbers(t *testing.T) {
+	in := "see #11701, (#123) and #1 priority, #12 too, #123abc, `#456`\n```\n#789\n```\nend #42000."
+	want := "see PMS-11701, (PMS-123) and #1 priority, #12 too, #123abc, `#456`\n```\n#789\n```\nend PMS-42000."
+	if got := IssueNumbers(in, "PMS"); got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	if got := IssueNumbers("#11701", ""); got != "#11701" {
+		t.Fatalf("no key: %q", got)
+	}
+}
+
 func TestOrg(t *testing.T) {
 	if got := Org("https://linear.app/acme/issue/PMS-1/x"); got != "acme" {
 		t.Errorf("got %q", got)
