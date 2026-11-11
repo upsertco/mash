@@ -93,6 +93,12 @@ func (m *Model) handle(msg tea.Msg) {
 		m.onImageLoaded(msg)
 	case imageSentMsg:
 		m.onImageSent(msg)
+	case findDueMsg:
+		m.onFindDue(msg)
+	case findDoneMsg:
+		m.onFindDone(msg)
+	case peekFetchedMsg:
+		m.onPeekFetched(msg)
 	case editorClosedMsg:
 		m.editorClosed(msg.path, msg.err)
 	case searchDueMsg:
@@ -183,6 +189,8 @@ func (m *Model) onKey(msg tea.KeyPressMsg) {
 		m.onMenuKey(msg)
 	case modeSummary:
 		m.onSummaryKey(msg)
+	case modeFind:
+		m.onFindKey(msg)
 	case modeNormal:
 		// An error stays visible until the next key press.
 		if m.status.Kind == statusErr {
@@ -224,7 +232,7 @@ func (m *Model) editInput(msg tea.KeyPressMsg) {
 
 // hasInput reports whether the current mode types into the text input.
 func (m *Model) hasInput() bool {
-	return m.mode == modeFilter || m.mode == modeMenu || m.mode == modePick
+	return m.mode == modeFilter || m.mode == modeMenu || m.mode == modePick || m.mode == modeFind
 }
 
 // onInputMsg hands a message that isn't a key to the text input, when one
@@ -271,6 +279,8 @@ func (m *Model) inputEdited() {
 			p.choice = 0
 			p.placed = true
 		}
+	case modeFind:
+		m.findEdited()
 	}
 }
 
@@ -313,6 +323,11 @@ func (m *Model) onFullscreenKey(msg tea.KeyPressMsg) bool {
 	}
 	switch {
 	case is(msg, "esc", "enter"):
+		// Reading an issue from the search box: back to where you were.
+		if m.peek != nil {
+			m.closePeek()
+			return true
+		}
 		m.fullscreen = false
 	case is(msg, "j", "down"):
 		m.scrollPreview(1)
@@ -407,6 +422,8 @@ func (m *Model) onNormalKey(msg tea.KeyPressMsg) {
 			m.resetInput(t.filter)
 			m.mode = modeFilter
 		}
+	case is(msg, "F"):
+		m.startFind()
 	case is(msg, "esc"):
 		if t != nil {
 			t.filter = ""
@@ -437,6 +454,7 @@ func (m *Model) switchTab(delta int) {
 // straight away and the background timer starts over for it. It opens on
 // its list: a full-screen preview belongs to the issue you were reading.
 func (m *Model) selectTab(index int) {
+	m.closePeek()
 	if index == m.active {
 		return
 	}
@@ -502,11 +520,12 @@ func (m *Model) refreshActive() {
 			m.reload(m.active)
 		}
 		if m.preview.area != nil {
-			if issue, ok := t.selected(); ok {
+			if issue, ok := m.selected(); ok {
 				m.loadActivity(issue.UUID, issue.UpdatedAt)
 			}
 		}
 	}
+	m.refreshPeek()
 	m.restartRefreshTimer()
 }
 

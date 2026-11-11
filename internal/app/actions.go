@@ -419,6 +419,7 @@ func (m *Model) onUpdated(msg updatedMsg) {
 	if m.activeTab() != nil {
 		m.reload(m.active)
 	}
+	m.refreshPeek()
 	m.restartRefreshTimer()
 }
 
@@ -841,6 +842,7 @@ func (m *Model) onActionApplied(msg actionAppliedMsg) {
 		if m.activeTab() != nil {
 			m.reload(m.active)
 		}
+		m.refreshPeek()
 		m.restartRefreshTimer()
 	}
 	if o.runFailed != "" {

@@ -105,7 +105,7 @@
 # R = reply, e = react.
 # Your bindings are added to these; binding a key that already has a
 # default replaces it. Write a key as "t" or "ctrl+t". ltui's own keys
-# (j k h l g G [ ] 1-9 / s p r ? q space, ctrl+c/d/u) can't be bound.
+# (j k h l g G [ ] 1-9 / F s p r ? q space, ctrl+c/d/u) can't be bound.
 # [[keybindings]]
 # key = "ctrl+b"
 # action = "blocked"

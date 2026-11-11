@@ -42,6 +42,7 @@ const (
 	modeCompose
 	modeMenu
 	modeSummary
+	modeFind
 )
 
 type statusKind int
@@ -114,8 +115,14 @@ type Model struct {
 	// esc goes back.
 	fullscreen bool
 	openIssue  string
-	status     Status
-	quitting   bool
+	// The search box (F), while it's open.
+	find *finder
+	// An issue picked in the search box, read full screen in place of the
+	// active tab's selection, and whether full screen was on before it.
+	peek     *model.Issue
+	peekBack bool
+	status   Status
+	quitting bool
 
 	// Bumped every time the refresh timer restarts; a tick with an older id
 	// is ignored (Go timers here can't be stopped, only outdated).
@@ -290,8 +297,12 @@ func (m *Model) activeTab() *Tab {
 	return m.tabs[m.active]
 }
 
-// selected is the active tab's selected issue.
+// selected is the issue keys act on: the one picked in the search box
+// while it's open full screen, else the active tab's selected issue.
 func (m *Model) selected() (model.Issue, bool) {
+	if m.peek != nil {
+		return *m.peek, true
+	}
 	t := m.activeTab()
 	if t == nil {
 		return model.Issue{}, false

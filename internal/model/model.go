@@ -449,10 +449,14 @@ const (
 	SourceProject
 	// One issue, by identifier (`PMS-123`). From `ltui PMS-123`.
 	SourceIssue
+	// A search of the whole workspace by words (the F box). ID is the
+	// words; a whole identifier finds that one issue.
+	SourceSearch
 )
 
 // Source is where a tab's issues come from. ID is "" for SourceMyIssues,
-// otherwise the view/project id (or slug) or the issue identifier.
+// otherwise the view/project id (or slug), the issue identifier or the
+// search term.
 type Source struct {
 	Kind SourceKind
 	ID   string

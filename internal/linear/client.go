@@ -221,6 +221,9 @@ type IssuesResult struct {
 
 // Issues fetches every page for source, up to MaxIssues.
 func (c *Client) Issues(ctx context.Context, source model.Source) (IssuesResult, error) {
+	if source.Kind == model.SourceSearch {
+		return c.searchTab(ctx, source.ID)
+	}
 	res, err := c.allPages(ctx, source)
 	if err != nil && source.Kind == model.SourceIssue {
 		// Linear's own wording for a wrong issue id is "Entity not found: Issue".
@@ -230,6 +233,29 @@ func (c *Client) Issues(ctx context.Context, source model.Source) (IssuesResult,
 		}
 	}
 	return res, err
+}
+
+// searchTab is a search tab's issues: up to MaxSearchResults matches, or
+// the one issue when the term is a whole identifier ("PMS-117"; none when
+// there's no such issue).
+func (c *Client) searchTab(ctx context.Context, term string) (IssuesResult, error) {
+	term = strings.TrimSpace(term)
+	if wholeIdentifier.MatchString(term) {
+		res, err := c.Issues(ctx, model.Source{Kind: model.SourceIssue, ID: strings.ToUpper(term)})
+		if errors.Is(err, ErrNotFound) {
+			return IssuesResult{}, nil
+		}
+		return res, err
+	}
+	body, err := c.post(ctx, searchTabQuery, map[string]any{"id": term, "after": nil}, anyFailure)
+	if err != nil {
+		return IssuesResult{}, err
+	}
+	p, err := decodePage(model.Source{Kind: model.SourceSearch}, body)
+	if err != nil {
+		return IssuesResult{}, err
+	}
+	return IssuesResult{Issues: p.issues, Capped: p.nextCursor != ""}, nil
 }
 
 func (c *Client) allPages(ctx context.Context, source model.Source) (IssuesResult, error) {

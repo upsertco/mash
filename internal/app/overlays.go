@@ -27,6 +27,8 @@ func (m *Model) drawOverlay(s *screen) {
 		m.drawMenu(s)
 	case modeSummary:
 		m.drawSummary(s)
+	case modeFind:
+		m.drawFind(s)
 	}
 }
 
@@ -248,6 +250,7 @@ var helpKeys = [][2]string{
 	{"[ ] h l tab", "previous / next tab"},
 	{"1-9", "jump to tab"},
 	{"/", "filter this tab (enter keeps, esc clears)"},
+	{"F", "search the whole workspace by words or ID"},
 	{"esc", "clear filter"},
 	{"s", "next sort: Linear, SLA, milestone, priority, updated"},
 	{"p", "toggle preview"},

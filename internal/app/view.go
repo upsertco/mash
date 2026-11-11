@@ -459,6 +459,12 @@ func (m *Model) drawFooter(s *screen, y int) {
 		h.put("enter", "apply")
 		h.put("esc", "cancel")
 		return
+	case modeFind:
+		h.put("type", "search")
+		h.put("↑/↓", "move")
+		h.put("enter", "open")
+		h.put("esc", "close")
+		return
 	case modeReact:
 		h.put("1-9", "react (yours again: take back)")
 		h.put("←/→ enter", "pick")

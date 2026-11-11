@@ -566,3 +566,35 @@ func TestSearchIssuesByWordsOrIdentifier(t *testing.T) {
 		t.Fatalf("missing: %+v, %v", got, err)
 	}
 }
+
+func TestASearchTabFindsMatchesOrTheIssueNamed(t *testing.T) {
+	f := newFake(t,
+		`{"data":{"searchIssues":{"pageInfo":{"hasNextPage":true,"endCursor":"x"},"nodes":[`+node("PMS-2")+`]}}}`,
+		`{"data":{"issue":`+node("PMS-117")+`}}`,
+		`{"errors":[{"message":"Entity not found: Issue"}],"data":null}`,
+	)
+	ctx := context.Background()
+	res, err := f.client().Issues(ctx, model.Source{Kind: model.SourceSearch, ID: "arrivals report"})
+	if err != nil || len(res.Issues) != 1 || res.Issues[0].Identifier != "PMS-2" || !res.Capped {
+		t.Fatalf("words: %+v, %v", res, err)
+	}
+	if q := f.sent(t, 0).Query; !strings.Contains(q, "searchIssues(term: $id, first: 50") {
+		t.Errorf("query = %q", q)
+	}
+	res, err = f.client().Issues(ctx, model.Source{Kind: model.SourceSearch, ID: " pms-117 "})
+	if err != nil || len(res.Issues) != 1 || res.Issues[0].Identifier != "PMS-117" {
+		t.Fatalf("identifier: %+v, %v", res, err)
+	}
+	if v := f.sent(t, 1).Variables; v["id"] != "PMS-117" {
+		t.Errorf("variables = %v", v)
+	}
+	res, err = f.client().Issues(ctx, model.Source{Kind: model.SourceSearch, ID: "PMS-999"})
+	if err != nil || len(res.Issues) != 0 {
+		t.Fatalf("missing: %+v, %v", res, err)
+	}
+}
+
+// node is an issue node as Linear sends it, with just enough to decode.
+func node(identifier string) string {
+	return `{"id":"u-` + identifier + `","identifier":"` + identifier + `","state":{"name":"Todo","type":"unstarted"},"team":{"key":"PMS"}}`
+}

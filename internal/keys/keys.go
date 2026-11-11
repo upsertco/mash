@@ -75,7 +75,7 @@ func (k Key) IsFixed() bool {
 		return k.Rune == 'c' || k.Rune == 'd' || k.Rune == 'u'
 	}
 	switch k.Rune {
-	case ' ', 'j', 'k', 'h', 'l', 'g', 'G', '[', ']', '/', 's', 'p', 'r', '?', 'q':
+	case ' ', 'j', 'k', 'h', 'l', 'g', 'G', '[', ']', '/', 'F', 's', 'p', 'r', '?', 'q':
 		return true
 	}
 	return k.Rune >= '1' && k.Rune <= '9'

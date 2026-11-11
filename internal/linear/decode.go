@@ -239,6 +239,14 @@ func decodePage(source model.Source, body []byte) (page, error) {
 			return page{}, notFound()
 		}
 		conn.Nodes = []issueNode{*data.Issue}
+	case model.SourceSearch:
+		var data struct {
+			SearchIssues connection `json:"searchIssues"`
+		}
+		if err := decode(body, &data); err != nil {
+			return page{}, err
+		}
+		conn = data.SearchIssues
 	case model.SourceMyIssues:
 		var data struct {
 			Viewer struct {

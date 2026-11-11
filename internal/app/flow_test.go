@@ -235,6 +235,106 @@ func TestTeamIsInTheMenu(t *testing.T) {
 	h.wantScreen("team…")
 }
 
+// findLabels is the search box's list, by identifier.
+func (h *harness) findLabels() []string {
+	list, _ := h.m.findView()
+	var out []string
+	for _, is := range list {
+		out = append(out, is.Identifier)
+	}
+	return out
+}
+
+func TestFSearchesLocallyThenTheWorkspace(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "Arrivals report broke"), issue(2, "Other thing"))
+	far := issue(900, "Arrival reports for Agilysys")
+	far.Identifier = "INT-900"
+	h.client.issues[model.Source{Kind: model.SourceSearch, ID: "arvrep"}] = linear.IssuesResult{Issues: []model.Issue{far}}
+	h.keys("F")
+	h.wantScreen(" Search Linear ")
+	h.typeText("arvrep")
+	// What ltui has, fuzzily, straight away; Linear once typing pauses.
+	if got := h.findLabels(); !slices.Equal(got, []string{"PMS-1"}) {
+		t.Fatalf("before = %v", got)
+	}
+	h.wantScreen("Searching Linear…")
+	if h.client.called("Issues arvrep") != 0 {
+		t.Fatal("asked Linear before typing paused")
+	}
+	fire[findDueMsg](h)
+	if got := h.findLabels(); !slices.Equal(got, []string{"PMS-1", "INT-900"}) {
+		t.Fatalf("after = %v", got)
+	}
+	h.wantScreen("INT-900  Arrival reports for Agilysys")
+	// Enter reads it full screen, in no tab; esc goes back to the list.
+	tabs := len(h.m.tabs)
+	h.keys("down", "enter")
+	if !h.m.fullscreen || h.m.peek == nil || h.m.peek.Identifier != "INT-900" || len(h.m.tabs) != tabs {
+		t.Fatalf("peek = %+v, fullscreen %v", h.m.peek, h.m.fullscreen)
+	}
+	h.wantScreen("Arrival reports for Agilysys")
+	if is, _ := h.m.selected(); is.Identifier != "INT-900" {
+		t.Fatalf("keys act on %s", is.Identifier)
+	}
+	h.keys("esc")
+	if h.m.fullscreen || h.m.peek != nil {
+		t.Fatal("esc didn't go back to the list")
+	}
+	if is, _ := h.m.selected(); is.Identifier != "PMS-1" {
+		t.Fatalf("selected %s", is.Identifier)
+	}
+}
+
+func TestFFindsIssuesByID(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"), issue(11701, "Here already"))
+	far := issue(117, "Far away")
+	h.client.issues[model.Source{Kind: model.SourceIssue, ID: "PMS-117"}] = linear.IssuesResult{Issues: []model.Issue{far}}
+	h.keys("F")
+	// A bare number means one on your team; it goes first.
+	h.typeText("117")
+	fire[findDueMsg](h)
+	if got := h.findLabels(); len(got) == 0 || got[0] != "PMS-117" {
+		t.Fatalf("117 = %v", got)
+	}
+	// A typed identifier, any case, is that issue; one ltui has needs no wait.
+	h.keys("ctrl+u")
+	h.typeText("pms-11701")
+	if got := h.findLabels(); len(got) == 0 || got[0] != "PMS-11701" {
+		t.Fatalf("pms-11701 = %v", got)
+	}
+	// One that doesn't exist finds nothing, quietly.
+	h.keys("ctrl+u")
+	h.typeText("XYZ-404")
+	fire[findDueMsg](h)
+	h.wantScreen("Nothing matches.")
+	h.keys("esc")
+	if h.m.mode != modeNormal || h.m.find != nil {
+		t.Fatal("esc didn't close the box")
+	}
+}
+
+func TestAChangeToAPeekedIssueShowsInIt(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	far := issue(117, "Far away")
+	h.client.issues[model.Source{Kind: model.SourceIssue, ID: "PMS-117"}] = linear.IssuesResult{Issues: []model.Issue{far}}
+	moved := far
+	moved.Status = "Todo"
+	h.client.issues[model.Source{Kind: model.SourceIssue, ID: "u117"}] = linear.IssuesResult{Issues: []model.Issue{moved}}
+	h.keys("F")
+	h.typeText("PMS-117")
+	fire[findDueMsg](h)
+	h.keys("enter")
+	h.keys("r")
+	if h.m.peek == nil || h.m.peek.Status != "Todo" {
+		t.Fatalf("peek = %+v", h.m.peek)
+	}
+	// Switching tabs leaves it.
+	h.keys("]")
+	if h.m.peek != nil {
+		t.Fatal("still peeking after switching tabs")
+	}
+}
+
 func TestEscOnARunsPickerCancelsTheAction(t *testing.T) {
 	h := loaded(t, testConfig(t, ""), issue(1, "A"))
 	h.client.now = model.IssueNow{TeamID: "pms", StateID: "s-triage"}

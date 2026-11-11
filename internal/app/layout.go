@@ -350,6 +350,8 @@ func (m *Model) sizeInput() {
 		w = outer.w - 2 - 4
 	case modePick:
 		w = m.pickerGeometry(m.pickView()).w - 2 - 4
+	case modeFind:
+		w = m.findGeometry().w - 2 - 4
 	default:
 		return
 	}

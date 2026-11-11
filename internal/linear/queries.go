@@ -41,6 +41,15 @@ var viewQuery = "query($id: String!, $after: String) { customView(id: $id) { nam
 var projectQuery = "query($id: String!, $after: String) { project(id: $id) { name issues(first: " +
 	pageSizeText + ", after: $after, " + openStates + ") {" + issueFields + "} } }"
 
+// MaxSearchResults is how many issues a search tab shows, best match
+// first.
+const MaxSearchResults = 50
+
+// searchTabQuery is a workspace search: issues whose title or description
+// match the words, done and canceled ones included.
+var searchTabQuery = "query($id: String!, $after: String) { searchIssues(term: $id, first: " +
+	strconv.Itoa(MaxSearchResults) + ", after: $after) {" + issueFields + "} }"
+
 // issueQuery: `issue(id:)` takes the uuid or the identifier (`PMS-123`).
 const issueQuery = "query($id: String!) { issue(id: $id) {" + nodeFields + "} }"
 
