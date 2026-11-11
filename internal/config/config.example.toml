@@ -24,7 +24,7 @@
 #     assign  status  team  comment  reply  react
 # Default actions, which you can replace (give yours the same slug) or
 # turn off:
-#     open  copy-id  copy-branch
+#     open  copy-id  copy-branch  copy-url
 # disable_defaults = ["copy-branch"]
 
 # Drop a default key binding (see [[keybindings]] below).

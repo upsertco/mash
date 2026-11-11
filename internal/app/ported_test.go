@@ -76,6 +76,7 @@ func TestMenuListsBuiltinsThenConfigActions(t *testing.T) {
 		{"open", "open {{url}}"},
 		{"copy-id", "printf %s {{id}} | pbcopy"},
 		{"copy-branch", "printf %s {{branch}} | pbcopy"},
+		{"copy-url", "printf %s {{url}} | pbcopy"},
 	}
 	rest := entries[len(builtins):]
 	if len(rest) != len(want) {
@@ -106,7 +107,7 @@ func TestSearchingTheMenuRanksSlugMatchesFirstThenDescriptionMatches(t *testing.
 	}
 	// Found only in a description ("pbcopy"), after every slug match.
 	got := searchMenu(entries, "pbcopy")
-	if len(got) != 2 || got[0].Slug != "copy-id" {
+	if len(got) != 3 || got[0].Slug != "copy-id" {
 		t.Fatalf("pbcopy = %v", got)
 	}
 	if got := searchMenu(entries, "zzzz"); len(got) != 0 {

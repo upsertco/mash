@@ -117,7 +117,7 @@ func TestListPrintsEachTabItsIssuesAndTheActions(t *testing.T) {
 		"\n" +
 		"Fav: error: nope\n" +
 		"\n" +
-		"Actions: open copy-id copy-branch\n"
+		"Actions: open copy-id copy-branch copy-url\n"
 	if out.String() != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out.String(), want)
 	}

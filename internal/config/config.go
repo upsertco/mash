@@ -33,7 +33,8 @@ type File struct {
 	// Your own actions. They are added to the built-in ones; giving one a
 	// default action's slug replaces that action.
 	Actions []ActionEntry `toml:"actions"`
-	// Slugs of default actions to turn off ("open", "copy-id", "copy-branch").
+	// Slugs of default actions to turn off ("open", "copy-id", "copy-branch",
+	// "copy-url").
 	DisableDefaults []string `toml:"disable_defaults"`
 	// Keys that run an action straight from the list, added to the default
 	// ones. A key that is already bound replaces that binding.
@@ -158,6 +159,7 @@ func DefaultActions() []action.Action {
 		{Slug: "open", Command: "open {{url}}"},
 		{Slug: "copy-id", Command: "printf %s {{id}} | pbcopy"},
 		{Slug: "copy-branch", Command: "printf %s {{branch}} | pbcopy"},
+		{Slug: "copy-url", Command: "printf %s {{url}} | pbcopy"},
 	}
 }
 

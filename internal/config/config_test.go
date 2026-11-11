@@ -48,8 +48,8 @@ func TestEmptyConfigGivesBuiltinActions(t *testing.T) {
 	if !cfg.File.ShowMyIssues {
 		t.Error("show_my_issues should default to true")
 	}
-	if len(cfg.Actions) != 3 {
-		t.Errorf("got %d actions, want 3", len(cfg.Actions))
+	if len(cfg.Actions) != 4 {
+		t.Errorf("got %d actions, want 4", len(cfg.Actions))
 	}
 }
 
@@ -63,8 +63,8 @@ steps = [{ ask = "team" }, { add_labels = ["Misrouted"] }]
 slug = "legacy"
 command = "true"
 `)
-	if len(cfg.Actions) != 5 {
-		t.Fatalf("got %d actions, want 5", len(cfg.Actions))
+	if len(cfg.Actions) != 6 {
+		t.Fatalf("got %d actions, want 6", len(cfg.Actions))
 	}
 	want := []action.Step{
 		{Kind: action.StepAsk, Ask: action.AskTeam},
@@ -105,13 +105,13 @@ func TestActionNeedsStepsOrCommandNotBoth(t *testing.T) {
 
 func TestDefaultActionsAreReplacedBySlug(t *testing.T) {
 	cfg := parseOK(t, "[[actions]]\nslug = \"open\"\ncommand = \"open -a Safari {{url}}\"\n")
-	if len(cfg.Actions) != 3 || cfg.Actions[0].Command != "open -a Safari {{url}}" {
+	if len(cfg.Actions) != 4 || cfg.Actions[0].Command != "open -a Safari {{url}}" {
 		t.Errorf("got %+v", cfg.Actions)
 	}
 	// Any other slug is just another action.
 	more := parseOK(t, "[[actions]]\nslug = \"browser\"\ncommand = \"true\"\n")
-	if len(more.Actions) != 4 {
-		t.Errorf("got %d actions, want 4", len(more.Actions))
+	if len(more.Actions) != 5 {
+		t.Errorf("got %d actions, want 5", len(more.Actions))
 	}
 }
 
@@ -124,7 +124,7 @@ disable_defaults = ["copy-branch"]
 slug = "worktree"
 command = "wt switch --create {{branch}}"
 `)
-	if got, want := slugs(cfg.Actions), []string{"worktree", "open", "copy-id"}; !slices.Equal(got, want) {
+	if got, want := slugs(cfg.Actions), []string{"worktree", "open", "copy-id", "copy-url"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
@@ -366,7 +366,7 @@ func TestSampleParses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Actions) != 3 {
+	if len(cfg.Actions) != 4 {
 		t.Errorf("the sample's actions are all commented out; got %v", slugs(cfg.Actions))
 	}
 }
@@ -387,7 +387,7 @@ func TestSampleExamplesParse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, src)
 	}
-	if got, want := slugs(cfg.Actions), []string{"misrouted", "blocked", "triage", "worktree", "open", "copy-id"}; !slices.Equal(got, want) {
+	if got, want := slugs(cfg.Actions), []string{"misrouted", "blocked", "triage", "worktree", "open", "copy-id", "copy-url"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v\n%s", got, want, src)
 	}
 	if len(cfg.File.Tabs) != 2 || len(cfg.File.Columns) != 1 || len(cfg.File.Sort) != 1 || len(cfg.Bindings) != 7 {
@@ -401,7 +401,7 @@ func TestUserConfigParses(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := parseOK(t, string(src))
-	if got, want := slugs(cfg.Actions), []string{"triage", "misrouted", "blocked", "open", "copy-id", "copy-branch"}; !slices.Equal(got, want) {
+	if got, want := slugs(cfg.Actions), []string{"triage", "misrouted", "blocked", "open", "copy-id", "copy-branch", "copy-url"}; !slices.Equal(got, want) {
 		t.Errorf("actions %v, want %v", got, want)
 	}
 	if blocked := cfg.Actions[2]; blocked.Confirms() || len(blocked.Steps) != 2 {
@@ -424,7 +424,7 @@ func TestLoad(t *testing.T) {
 
 	// Missing file: the defaults.
 	cfg, err := Load(path)
-	if err != nil || len(cfg.Actions) != 3 || !cfg.File.ShowMyIssues {
+	if err != nil || len(cfg.Actions) != 4 || !cfg.File.ShowMyIssues {
 		t.Fatalf("missing file: %+v, %v", cfg, err)
 	}
 
