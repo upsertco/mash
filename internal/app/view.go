@@ -431,6 +431,13 @@ func (m *Model) drawFooter(s *screen, y int) {
 			s.print(1, y, m.width-1, m.status.Text, errStyle)
 			return
 		}
+		if c := m.compose; c != nil && c.closing {
+			h.col, _ = s.print(h.col, y, m.width-h.col, "Save this as a draft?   ", none)
+			h.put("y", "save")
+			h.put("n", "discard")
+			h.put("esc", "keep writing")
+			return
+		}
 		if c := m.compose; c != nil && c.previewing {
 			h.put("ctrl+enter", "post")
 			h.put("esc/ctrl+r", "back to writing")
@@ -447,7 +454,7 @@ func (m *Model) drawFooter(s *screen, y int) {
 		h.put("@ #", "link")
 		h.put("ctrl+r", "preview")
 		h.put("ctrl+e", "editor")
-		h.put("esc", "save draft")
+		h.put("esc", "close")
 		return
 	case modeMenu:
 		h.put("type", "search")

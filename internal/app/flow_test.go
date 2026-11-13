@@ -603,8 +603,11 @@ func TestACommentIsWrittenInTheBoxAndPosted(t *testing.T) {
 		t.Fatalf("box = %q", got)
 	}
 	h.wantScreen("Looks")
-	// Put away: kept as a draft, which c opens again.
+	// Esc asks first; y keeps it as a draft, which c opens again.
 	h.keys("esc")
+	h.wantScreen("Save this as a draft?")
+	h.wantScreen("· save as a draft?")
+	h.keys("y")
 	h.wantStatus("draft kept; c opens it again")
 	h.keys("c")
 	if got := h.boxText(); got != "Looks\ngood" {
@@ -624,6 +627,42 @@ func TestACommentIsWrittenInTheBoxAndPosted(t *testing.T) {
 	h.keys("ctrl+s")
 	if len(h.client.comments) != 2 {
 		t.Fatalf("comments = %v", h.client.comments)
+	}
+}
+
+func TestEscAsksBeforeKeepingADraft(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	h.keys("c")
+	h.typeText("Not this")
+	// Esc asks; esc again goes back to writing, and other keys do nothing.
+	h.keys("esc")
+	if !h.m.compose.closing {
+		t.Fatal("esc closed the box without asking")
+	}
+	h.keys("x", "esc")
+	if h.m.mode != modeCompose || h.m.compose.closing {
+		t.Fatal("esc didn't go back to writing")
+	}
+	if got := h.boxText(); got != "Not this" {
+		t.Fatalf("box = %q", got)
+	}
+	h.wantScreen(" esc close")
+	// Enter keeps it, like y.
+	h.keys("esc", "enter")
+	h.wantStatus("draft kept; c opens it again")
+	// n drops it, and the draft it was opened from.
+	h.keys("c")
+	if got := h.boxText(); got != "Not this" {
+		t.Fatalf("the draft wasn't kept: %q", got)
+	}
+	h.keys("esc", "n")
+	h.wantStatus("draft discarded")
+	if _, ok := h.m.drafts["u1"]; ok || h.m.mode != modeNormal {
+		t.Fatal("n kept the draft, or left the box open")
+	}
+	h.keys("c")
+	if got := h.boxText(); got != "" {
+		t.Fatalf("box = %q after discarding", got)
 	}
 }
 
@@ -774,7 +813,7 @@ func TestTheBoxsKeysFitAnEightyColumnTerminal(t *testing.T) {
 	h := loaded(t, testConfig(t, ""), issue(1, "A"))
 	h.send(tea.WindowSizeMsg{Width: 80, Height: 24})
 	h.keys("c")
-	h.wantScreen(" esc save draft")
+	h.wantScreen(" esc close")
 }
 
 func TestCtrlRPreviewsTheComment(t *testing.T) {
@@ -901,7 +940,7 @@ func TestEscClosesTheListBeforeTheBox(t *testing.T) {
 	if got := h.boxText(); got != "@a\n" {
 		t.Fatalf("box = %q", got)
 	}
-	h.keys("esc")
+	h.keys("esc", "y")
 	if h.m.mode != modeNormal {
 		t.Fatal("the second esc didn't close the box")
 	}

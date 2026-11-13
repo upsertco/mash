@@ -408,6 +408,9 @@ type compose struct {
 	area textarea.Model
 	// Showing the text rendered, as it will look posted (ctrl+r).
 	previewing bool
+	// Esc asked whether to keep the text as a draft, and waits for y, n
+	// or esc.
+	closing bool
 	// What a reply starts with: a mention of who it answers. Left as it
 	// is, it isn't worth keeping as a draft.
 	prefill string

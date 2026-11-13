@@ -159,7 +159,10 @@ func (m *Model) drawCompose(s *screen) {
 		title = " Reply · " + c.note.Identifier + " "
 	}
 	end, _ := s.print(outer.x+2, outer.y, outer.w-2, title, titleStyle)
-	if c.previewing {
+	switch {
+	case c.closing:
+		s.print(end, outer.y, outer.x+outer.w-1-end, "· save as a draft? ", accentText)
+	case c.previewing:
 		s.print(end, outer.y, outer.x+outer.w-1-end, "· preview ", accentText)
 	}
 
@@ -202,6 +205,17 @@ func (m *Model) onComposeKey(msg tea.KeyPressMsg) {
 	if m.status.Kind != statusOK {
 		m.status.Kind = statusNone
 	}
+	if c.closing {
+		switch {
+		case is(msg, "y", "enter"):
+			m.putAway()
+		case is(msg, "n"):
+			m.discardCompose()
+		case is(msg, "esc"):
+			c.closing = false
+		}
+		return
+	}
 	list, _ := m.suggestions()
 	open := m.suggesting()
 	if c.previewing && !is(msg, "ctrl+enter", "ctrl+s") {
@@ -230,7 +244,11 @@ func (m *Model) onComposeKey(msg tea.KeyPressMsg) {
 		c.closed = c.token
 		c.closedRow = c.area.Line()
 	case is(msg, "esc"):
-		m.putAway()
+		if m.worthKeeping() {
+			c.closing = true
+		} else {
+			m.putAway()
+		}
 	case is(msg, "ctrl+v"):
 		read := m.readClipboard
 		m.spawn(func() tea.Msg {
@@ -278,13 +296,31 @@ func currentLine(a textarea.Model) string {
 	return ""
 }
 
+// worthKeeping reports whether the box holds more than it opened with
+// for a new comment or reply: nothing, or the mention a reply starts
+// with. Esc asks before closing a box that does.
+func (m *Model) worthKeeping() bool {
+	c := m.compose
+	return strings.TrimSpace(c.area.Value()) != strings.TrimSpace(c.prefill)
+}
+
+// discardCompose closes the box and drops what's written, along with
+// any draft it was.
+func (m *Model) discardCompose() {
+	c := m.compose
+	m.closeCompose()
+	delete(m.drafts, c.key)
+	m.setStatus(statusInfo, "draft discarded")
+}
+
 // putAway closes the box, keeping what's written as a draft for next time.
 func (m *Model) putAway() {
 	c := m.compose
 	text := c.area.Value()
 	reply := c.parentID != ""
+	keep := m.worthKeeping()
 	m.closeCompose()
-	if strings.TrimSpace(text) == strings.TrimSpace(c.prefill) {
+	if !keep {
 		delete(m.drafts, c.key)
 		return
 	}

@@ -104,7 +104,7 @@ func TestOneEditorAtATime(t *testing.T) {
 		t.Fatal("a stray editor close changed the compose")
 	}
 	// Keys work again once it's closed.
-	h.keys("esc", "j")
+	h.keys("esc", "y", "j")
 	if h.m.activeTab().cursor != 1 {
 		t.Fatal("keys still ignored after the editor closed")
 	}
