@@ -105,5 +105,6 @@ func DefaultBindings() []Binding {
 		{Key: "c", Action: "comment"},
 		{Key: "R", Action: "reply"},
 		{Key: "e", Action: "react"},
+		{Key: "b", Action: "bookmark"},
 	}
 }

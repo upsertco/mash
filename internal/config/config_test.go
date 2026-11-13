@@ -258,16 +258,16 @@ action = "triage"
 key = "e"
 action = "blocked"
 `)
-	// Defaults a S T R remain, then the new t and the replaced e: 6 in all.
+	// Defaults a S T R b remain, then the new t and the replaced e: 7 in all.
 	var got []string
 	for _, b := range cfg.Bindings {
 		got = append(got, b.Key.String()+"="+b.Action)
 	}
-	if want := []string{"a=assign", "S=status", "T=team", "R=reply", "t=triage", "e=blocked"}; !slices.Equal(got, want) {
+	if want := []string{"a=assign", "S=status", "T=team", "R=reply", "b=bookmark", "t=triage", "e=blocked"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if plain := parseOK(t, ""); len(plain.Bindings) != 6 {
-		t.Errorf("got %d default bindings, want 6", len(plain.Bindings))
+	if plain := parseOK(t, ""); len(plain.Bindings) != 7 {
+		t.Errorf("got %d default bindings, want 7", len(plain.Bindings))
 	}
 }
 
@@ -287,8 +287,9 @@ action = "blocked"
 	if a, ok := cfg.BoundAction(tea.KeyPressMsg{Code: 's', ShiftedCode: 'S', Mod: tea.ModShift, Text: "S"}); !ok || a != "status" {
 		t.Errorf("S: got %q, %v", a, ok)
 	}
-	if _, ok := cfg.BoundAction(tea.KeyPressMsg{Code: 'b', Text: "b"}); ok {
-		t.Error("b is unbound")
+	// Plain b is its own key, not ctrl+b.
+	if a, ok := cfg.BoundAction(tea.KeyPressMsg{Code: 'b', Text: "b"}); !ok || a != "bookmark" {
+		t.Errorf("b: got %q, %v", a, ok)
 	}
 }
 
@@ -450,7 +451,7 @@ func TestSampleExamplesParse(t *testing.T) {
 	if got, want := slugs(cfg.Actions), []string{"misrouted", "blocked", "triage", "worktree", "open", "copy-id", "copy-url"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v\n%s", got, want, src)
 	}
-	if len(cfg.File.Tabs) != 2 || len(cfg.File.Columns) != 1 || len(cfg.File.Sort) != 1 || len(cfg.Bindings) != 7 {
+	if len(cfg.File.Tabs) != 2 || len(cfg.File.Columns) != 1 || len(cfg.File.Sort) != 1 || len(cfg.Bindings) != 8 {
 		t.Errorf("examples didn't all switch on:\n%s", src)
 	}
 }
@@ -487,6 +488,11 @@ func TestLoad(t *testing.T) {
 	if err != nil || len(cfg.Actions) != 4 || !cfg.File.ShowMyIssues {
 		t.Fatalf("missing file: %+v, %v", cfg, err)
 	}
+	if want := filepath.Join(dir, "bookmarks"); cfg.File.BookmarksPath != want {
+		t.Errorf("bookmarks path = %q, want %q", cfg.File.BookmarksPath, want)
+	}
+	// Written in the file, it's an unknown key: not a setting.
+	expectErr(t, `BookmarksPath = "/tmp/x"`, "")
 
 	if err := os.WriteFile(path, []byte("show_preview = true\n"), 0o600); err != nil {
 		t.Fatal(err)

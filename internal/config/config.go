@@ -66,6 +66,11 @@ type File struct {
 	// Which changes the preview's activity shows, such as "status" or
 	// "labels". Comments always show. [] shows only comments.
 	Activity []model.Event `toml:"activity"`
+
+	// Where your bookmarks are kept: "bookmarks" beside the config file.
+	// Not a setting; Load fills it in. "" (a config that wasn't loaded from
+	// a file) means no Bookmarks tab.
+	BookmarksPath string `toml:"-"`
 }
 
 // DefaultFile is the config you get with no file.
@@ -150,7 +155,7 @@ func (c Config) BoundAction(msg tea.KeyPressMsg) (string, bool) {
 
 // BuiltinActions are the slugs of the actions ltui implements itself. They
 // can't be redefined, but they can be bound to keys or unbound.
-var BuiltinActions = []string{"assign", "status", "team", "comment", "reply", "react"}
+var BuiltinActions = []string{"assign", "status", "team", "comment", "reply", "react", "bookmark"}
 
 // DefaultActions are the actions you get unless you replace them (same
 // slug) or turn them off.
@@ -190,6 +195,15 @@ func DefaultPath() (string, error) {
 // defaults, unless an old config.zon sits beside it: then the error says to
 // convert it, so its settings aren't silently ignored.
 func Load(path string) (Config, error) {
+	cfg, err := load(path)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.File.BookmarksPath = filepath.Join(filepath.Dir(path), "bookmarks")
+	return cfg, nil
+}
+
+func load(path string) (Config, error) {
 	src, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		zon := filepath.Join(filepath.Dir(path), "config.zon")

@@ -22,8 +22,11 @@ type TabSpec struct {
 }
 
 func (t TabSpec) id() string {
-	if t.Source.Kind == model.SourceMyIssues {
+	switch t.Source.Kind {
+	case model.SourceMyIssues:
 		return "my_issues"
+	case model.SourceBookmarks:
+		return "bookmarks"
 	}
 	return t.Source.ID
 }
@@ -33,8 +36,8 @@ func (t TabSpec) matchesName(name string) bool {
 	return strings.EqualFold(t.Label, name) || t.id() == name
 }
 
-// Build orders tabs as My Issues, favorites (sidebar order), config tabs;
-// then applies hide, then pulls the names in order to the front.
+// Build orders tabs as My Issues, favorites (sidebar order), config tabs,
+// Bookmarks; then applies hide, then pulls the names in order to the front.
 func Build(file config.File, favorites []model.Favorite) []TabSpec {
 	var list []TabSpec
 
@@ -72,6 +75,15 @@ func Build(file config.File, favorites []model.Favorite) []TabSpec {
 			label = src.ID
 		}
 		list = append(list, TabSpec{Label: label, Source: src, FixedLabel: t.Label != ""})
+	}
+
+	// Last, so adding it didn't renumber the tabs before it.
+	if file.BookmarksPath != "" {
+		list = append(list, TabSpec{
+			Label:      "Bookmarks",
+			Source:     model.Source{Kind: model.SourceBookmarks, ID: file.BookmarksPath},
+			FixedLabel: true,
+		})
 	}
 
 	list = slices.DeleteFunc(list, func(t TabSpec) bool {

@@ -164,6 +164,9 @@ func drawList(s *screen, t *Tab, r rect, now time.Time) {
 	}
 	if t.matchCount == 0 {
 		msg := "  No issues."
+		if t.spec.Source.Kind == model.SourceBookmarks {
+			msg = "  No bookmarks yet. Press b on an issue in any tab to add it here."
+		}
 		if len(issues) > 0 {
 			// The filter shown raw, as typed.
 			msg = "  No issues match \"" + t.filter + "\"."

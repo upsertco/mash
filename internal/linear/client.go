@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/delianides/linear-tui/internal/bookmarks"
 	"github.com/delianides/linear-tui/internal/model"
 )
 
@@ -221,8 +222,11 @@ type IssuesResult struct {
 
 // Issues fetches every page for source, up to MaxIssues.
 func (c *Client) Issues(ctx context.Context, source model.Source) (IssuesResult, error) {
-	if source.Kind == model.SourceSearch {
+	switch source.Kind {
+	case model.SourceSearch:
 		return c.searchTab(ctx, source.ID)
+	case model.SourceBookmarks:
+		return c.bookmarked(ctx, source.ID)
 	}
 	res, err := c.allPages(ctx, source)
 	if err != nil && source.Kind == model.SourceIssue {
@@ -256,6 +260,52 @@ func (c *Client) searchTab(ctx context.Context, term string) (IssuesResult, erro
 		return IssuesResult{}, err
 	}
 	return IssuesResult{Issues: p.issues, Capped: p.nextCursor != ""}, nil
+}
+
+// bookmarked is the issues in the bookmarks file at path, in the file's
+// order (newest first), done and canceled ones included. The file is read
+// on every fetch, so a refresh picks up edits made by hand. A bookmark
+// Linear doesn't find (deleted, or no access) is left out.
+func (c *Client) bookmarked(ctx context.Context, path string) (IssuesResult, error) {
+	ids, err := bookmarks.Load(path)
+	if err != nil {
+		return IssuesResult{}, err
+	}
+	if len(ids) == 0 {
+		return IssuesResult{}, nil
+	}
+	var res IssuesResult
+	cursor := ""
+	for {
+		body, err := c.post(ctx, bookmarksQuery, map[string]any{"ids": ids, "after": orNull(cursor)}, anyFailure)
+		if err != nil {
+			return IssuesResult{}, err
+		}
+		p, err := decodePage(model.Source{Kind: model.SourceBookmarks}, body)
+		if err != nil {
+			return IssuesResult{}, err
+		}
+		res.Issues = append(res.Issues, p.issues...)
+		cursor = p.nextCursor
+		if cursor == "" {
+			break
+		}
+		if len(res.Issues) >= MaxIssues {
+			res.Issues = res.Issues[:MaxIssues]
+			res.Capped = true
+			break
+		}
+	}
+	// File order. An issue under an identifier the file doesn't have (it
+	// moved team since, and Linear still knew the old one) goes last.
+	rank := func(issue model.Issue) int {
+		if i := slices.Index(ids, issue.Identifier); i >= 0 {
+			return i
+		}
+		return len(ids)
+	}
+	slices.SortStableFunc(res.Issues, func(a, b model.Issue) int { return rank(a) - rank(b) })
+	return res, nil
 }
 
 func (c *Client) allPages(ctx context.Context, source model.Source) (IssuesResult, error) {

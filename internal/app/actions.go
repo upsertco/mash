@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/delianides/linear-tui/internal/action"
+	"github.com/delianides/linear-tui/internal/bookmarks"
 	"github.com/delianides/linear-tui/internal/config"
 	"github.com/delianides/linear-tui/internal/fuzzy"
 	"github.com/delianides/linear-tui/internal/linear"
@@ -41,7 +42,13 @@ type MenuEntry struct {
 func menuEntries(cfg config.Config) []MenuEntry {
 	out := make([]MenuEntry, 0, len(config.BuiltinActions)+len(cfg.Actions))
 	for _, b := range config.BuiltinActions {
-		out = append(out, MenuEntry{Slug: b, Builtin: true})
+		e := MenuEntry{Slug: b, Builtin: true}
+		if b == "bookmark" {
+			// Done at once, with nothing to pick, so it's described like
+			// config's actions rather than drawn with "…".
+			e.Description = "add or remove (kept on this machine)"
+		}
+		out = append(out, e)
 	}
 	for _, a := range cfg.Actions {
 		out = append(out, MenuEntry{Slug: a.Slug, Description: action.Describe(a.AllSteps())})
@@ -157,6 +164,9 @@ func (m *Model) startAction(name string) {
 	case "react":
 		m.startReact()
 		return
+	case "bookmark":
+		m.toggleBookmark()
+		return
 	}
 	for _, a := range m.cfg.Actions {
 		if a.Slug != name {
@@ -171,6 +181,39 @@ func (m *Model) startAction(name string) {
 		return
 	}
 	m.setStatus(statusErr, fmt.Sprintf("no action named %q", name))
+}
+
+// ------------------------------------------------------------ bookmarks
+
+// toggleBookmark (b) bookmarks the selected issue, or takes its bookmark
+// back, and refreshes the Bookmarks tab to match. The file is a few lines,
+// so it's written here rather than in the background.
+func (m *Model) toggleBookmark() {
+	issue, ok := m.selected()
+	if !ok {
+		m.setStatus(statusErr, "no issue selected")
+		return
+	}
+	path := m.cfg.File.BookmarksPath
+	if path == "" {
+		m.setStatus(statusErr, "no config directory to keep bookmarks in")
+		return
+	}
+	added, err := bookmarks.Toggle(path, issue.Identifier)
+	if err != nil {
+		m.setStatus(statusErr, "couldn't save bookmarks: "+err.Error())
+		return
+	}
+	if added {
+		m.setStatus(statusOK, "bookmarked "+issue.Identifier)
+	} else {
+		m.setStatus(statusOK, issue.Identifier+" is no longer bookmarked")
+	}
+	for i, t := range m.tabs {
+		if t.spec.Source.Kind == model.SourceBookmarks {
+			m.reload(i)
+		}
+	}
 }
 
 // ------------------------------------------------------------ assign and status

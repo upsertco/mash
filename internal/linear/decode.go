@@ -247,6 +247,14 @@ func decodePage(source model.Source, body []byte) (page, error) {
 			return page{}, err
 		}
 		conn = data.SearchIssues
+	case model.SourceBookmarks:
+		var data struct {
+			Issues connection `json:"issues"`
+		}
+		if err := decode(body, &data); err != nil {
+			return page{}, err
+		}
+		conn = data.Issues
 	case model.SourceMyIssues:
 		var data struct {
 			Viewer struct {

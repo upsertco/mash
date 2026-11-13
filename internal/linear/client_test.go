@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -591,6 +593,36 @@ func TestASearchTabFindsMatchesOrTheIssueNamed(t *testing.T) {
 	res, err = f.client().Issues(ctx, model.Source{Kind: model.SourceSearch, ID: "PMS-999"})
 	if err != nil || len(res.Issues) != 0 {
 		t.Fatalf("missing: %+v, %v", res, err)
+	}
+}
+
+func TestBookmarksAreFetchedByIdentifierInFileOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bookmarks")
+	if err := os.WriteFile(path, []byte("# mine\nPMS-3\npms-1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := newFake(t, `{"data":{"issues":{"pageInfo":{"hasNextPage":false},"nodes":[`+node("PMS-1")+`,`+node("PMS-3")+`]}}}`)
+	res, err := f.client().Issues(context.Background(), model.Source{Kind: model.SourceBookmarks, ID: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Issues) != 2 || res.Issues[0].Identifier != "PMS-3" || res.Issues[1].Identifier != "PMS-1" {
+		t.Errorf("issues = %+v", res.Issues)
+	}
+	sent := f.sent(t, 0)
+	if !strings.Contains(sent.Query, "issues(filter: { id: { in: $ids } }") {
+		t.Errorf("query = %q", sent.Query)
+	}
+	if got := sent.Variables["ids"]; !reflect.DeepEqual(got, []any{"PMS-3", "PMS-1"}) {
+		t.Errorf("ids = %v", got)
+	}
+}
+
+func TestNoBookmarksAsksLinearNothing(t *testing.T) {
+	f := newFake(t, `{}`)
+	res, err := f.client().Issues(context.Background(), model.Source{Kind: model.SourceBookmarks, ID: filepath.Join(t.TempDir(), "none")})
+	if err != nil || len(res.Issues) != 0 || f.count() != 0 {
+		t.Errorf("got %+v, %v after %d requests", res, err, f.count())
 	}
 }
 

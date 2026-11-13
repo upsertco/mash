@@ -91,6 +91,27 @@ func TestColumnsDefaultStarAndNamedRuleWins(t *testing.T) {
 	}
 }
 
+func TestBookmarksComeLastAndCanBeOrderedOrHidden(t *testing.T) {
+	file := config.DefaultFile()
+	file.BookmarksPath = "/cfg/bookmarks"
+	tabs := Build(file, favs[:1])
+	if got, want := labels(tabs), "My Issues | Unblocked Triage | Bookmarks"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if s := tabs[2].Source; s.Kind != model.SourceBookmarks || s.ID != "/cfg/bookmarks" {
+		t.Errorf("Bookmarks source = %+v", s)
+	}
+
+	file.Order = []string{"bookmarks"}
+	if got, want := labels(Build(file, favs[:1])), "Bookmarks | My Issues | Unblocked Triage"; got != want {
+		t.Errorf("ordered: got %q, want %q", got, want)
+	}
+	file.Hide = []string{"Bookmarks"}
+	if got, want := labels(Build(file, favs[:1])), "My Issues | Unblocked Triage"; got != want {
+		t.Errorf("hidden: got %q, want %q", got, want)
+	}
+}
+
 func TestMyIssuesCanBeTurnedOff(t *testing.T) {
 	file := config.DefaultFile()
 	file.ShowMyIssues = false

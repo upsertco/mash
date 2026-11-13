@@ -21,7 +21,7 @@
 # finds "blocked"); enter runs the one highlighted.
 #
 # Built-in action slugs, for keybindings:
-#     assign  status  team  comment  reply  react
+#     assign  status  team  comment  reply  react  bookmark
 # Default actions, which you can replace (give yours the same slug) or
 # turn off:
 #     open  copy-id  copy-branch  copy-url
@@ -35,6 +35,12 @@
 
 # Hide tabs (by name or id), e.g. a favorite you don't want here.
 # hide = ["Blocked Triage"]
+#
+# The Bookmarks tab comes after your favorites and tabs. b bookmarks the
+# selected issue, or takes the bookmark back. Bookmarks live only on this
+# machine, in a file named bookmarks beside this one: one issue id
+# (PMS-123) per line, newest first, which you can also edit by hand.
+# Like any tab, it can go in order or hide.
 
 # Refresh the tab you're looking at every this many seconds (0 = off).
 # Switching tabs or pressing r refreshes right away and restarts the wait.
@@ -106,7 +112,7 @@
 
 # Keys that run an action (by slug) straight from the list, without the
 # menu. Defaults: a = assign, S = status, T = team, c = comment,
-# R = reply, e = react.
+# R = reply, e = react, b = bookmark.
 # Your bindings are added to these; binding a key that already has a
 # default replaces it. Write a key as "t" or "ctrl+t". ltui's own keys
 # (j k h l g G [ ] 1-9 / F s p r ? q space, ctrl+c/d/u) can't be bound.

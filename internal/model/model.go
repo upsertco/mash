@@ -452,11 +452,14 @@ const (
 	// A search of the whole workspace by words (the F box). ID is the
 	// words; a whole identifier finds that one issue.
 	SourceSearch
+	// The issues in your bookmarks file (package bookmarks). ID is the
+	// file's path.
+	SourceBookmarks
 )
 
 // Source is where a tab's issues come from. ID is "" for SourceMyIssues,
-// otherwise the view/project id (or slug), the issue identifier or the
-// search term.
+// otherwise the view/project id (or slug), the issue identifier, the
+// search term or the bookmarks file.
 type Source struct {
 	Kind SourceKind
 	ID   string

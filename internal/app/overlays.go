@@ -151,7 +151,7 @@ func (m *Model) drawMenu(s *screen) {
 			name = selText
 			s.print(list.x, y, 1, "▌", none.Foreground(accent))
 		}
-		if e.Builtin {
+		if e.Builtin && e.Description == "" {
 			s.print(list.x+3, y, list.w-3, e.Slug+"…", name)
 			continue
 		}

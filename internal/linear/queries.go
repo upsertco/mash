@@ -50,6 +50,11 @@ const MaxSearchResults = 50
 var searchTabQuery = "query($id: String!, $after: String) { searchIssues(term: $id, first: " +
 	strconv.Itoa(MaxSearchResults) + ", after: $after) {" + issueFields + "} }"
 
+// bookmarksQuery is the issues named in ids. The id filter takes
+// identifiers (`PMS-123`) as well as uuids.
+var bookmarksQuery = "query($ids: [ID!], $after: String) { issues(filter: { id: { in: $ids } }, first: " +
+	pageSizeText + ", after: $after) {" + issueFields + "} }"
+
 // issueQuery: `issue(id:)` takes the uuid or the identifier (`PMS-123`).
 const issueQuery = "query($id: String!) { issue(id: $id) {" + nodeFields + "} }"
 
