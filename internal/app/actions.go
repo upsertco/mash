@@ -359,6 +359,12 @@ func (m *Model) sendUpdate(opt picker.Option) {
 	if p == nil {
 		return
 	}
+	if p.kind == picker.Status && opt.StateType == model.StateDuplicate && !opt.Current {
+		// As in Linear: a duplicate says which issue it duplicates.
+		m.closePick()
+		m.startOriginal(dupFor{uuid: p.uuid, identifier: p.identifier, stateID: opt.ID, stateName: opt.Label})
+		return
+	}
 	defer m.closePick()
 	if opt.Current {
 		what := opt.Label
@@ -611,11 +617,12 @@ func (m *Model) advance(by trigger) {
 	}
 	slices.SortFunc(data, func(a, b resolve.TeamData) int { return strings.Compare(a.TeamID, b.TeamID) })
 	result := resolve.Resolve(resolve.Input{
-		Steps:    r.action.Steps,
-		Ticket:   r.ticket,
-		Teams:    m.allTeams,
-		TeamData: data,
-		Answers:  r.answers,
+		Steps:       r.action.Steps,
+		Ticket:      r.ticket,
+		Teams:       m.allTeams,
+		TeamData:    data,
+		Answers:     r.answers,
+		DuplicateOf: r.original,
 	})
 	r.waiting = waitNone
 	// A box that ignores Enter for a moment (see guardsEnter) counts from now.
@@ -641,6 +648,11 @@ func (m *Model) advance(by trigger) {
 		m.askRun(r, result.Ask)
 	case resolve.Failed:
 		m.failRun(result.Reason)
+	case resolve.NeedOriginal:
+		if m.status.Kind == statusInfo {
+			m.status.Kind = statusNone // done loading
+		}
+		m.startOriginal(dupFor{uuid: r.uuid, identifier: r.ticket.Identifier})
 	case resolve.Ready:
 		plan := result.Plan
 		r.plan = &plan
@@ -799,6 +811,15 @@ func applyRun(ctx context.Context, client Client, environ []string, r *run) outc
 	var o outcome
 	plan := r.plan
 	issue := r.issue
+	if d := plan.DuplicateOf; d != nil {
+		// The link first: a duplicate status with nothing to say what it
+		// duplicates is what this is here to stop.
+		if err := client.MarkDuplicate(ctx, r.uuid, d.UUID); err != nil {
+			o.updateFailed = err.Error()
+			return o
+		}
+		o.linked = d.Identifier
+	}
 	if !plan.Changes.Empty() {
 		u, err := client.Apply(ctx, r.uuid, plan.Changes)
 		if err != nil {
@@ -833,17 +854,16 @@ func (m *Model) onActionApplied(msg actionAppliedMsg) {
 	r, o := msg.run, msg.outcome
 	name := r.action.Slug
 	if o.updateFailed != "" {
+		if o.linked != "" {
+			m.setStatus(statusErr, fmt.Sprintf("%s: %s is linked as a duplicate of %s, but couldn't update it: %s", name, r.ticket.Identifier, o.linked, o.updateFailed))
+			m.reloadAfterUpdate()
+			return
+		}
 		m.setStatus(statusErr, fmt.Sprintf("%s: couldn't update %s, nothing changed: %s", name, r.ticket.Identifier, o.updateFailed))
 		return
 	}
 	if o.updated {
-		// As after assign or status: the issue may not belong in this tab
-		// any more, and its activity has a new entry.
-		if m.activeTab() != nil {
-			m.reload(m.active)
-		}
-		m.refreshPeek()
-		m.restartRefreshTimer()
+		m.reloadAfterUpdate()
 	}
 	if o.runFailed != "" {
 		if o.updated {
@@ -863,6 +883,16 @@ func (m *Model) onActionApplied(msg actionAppliedMsg) {
 	} else {
 		m.setStatus(statusOK, fmt.Sprintf("✓ %s: %s (now %s): %s", name, r.ticket.Identifier, o.identifier, what))
 	}
+}
+
+// reloadAfterUpdate: as after assign or status, the issue may not belong
+// in this tab any more, and its activity has a new entry.
+func (m *Model) reloadAfterUpdate() {
+	if m.activeTab() != nil {
+		m.reload(m.active)
+	}
+	m.refreshPeek()
+	m.restartRefreshTimer()
 }
 
 // ------------------------------------------------------------ commands

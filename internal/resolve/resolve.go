@@ -74,6 +74,15 @@ type Input struct {
 	// By step index: the id picked for that step. A step not asked yet has
 	// no entry; "" is a real answer (nobody, when asking who to assign).
 	Answers map[int]string
+	// The issue it duplicates, once picked: a status of type duplicate
+	// needs one (NeedOriginal).
+	DuplicateOf *Original
+}
+
+// Original is the issue a duplicate is marked a duplicate of.
+type Original struct {
+	UUID       string
+	Identifier string
 }
 
 // Ask is a question for the user, about step Step.
@@ -96,6 +105,9 @@ const (
 	Ready
 	// Stop before sending anything, saying Reason.
 	Failed
+	// The status is a duplicate one: ask which issue it duplicates, set
+	// DuplicateOf and call again.
+	NeedOriginal
 )
 
 // Result is what Resolve found: Kind says which other field is set.
@@ -117,6 +129,8 @@ type Plan struct {
 	// A name matched by only part of it (starts with, or contains), so it
 	// may not be what the config meant: the summary is always shown.
 	Loose bool
+	// Link the issue to this one as its duplicate, before the update.
+	DuplicateOf *Original
 }
 
 // Resolve works out what in.Steps do to the ticket, or what's needed
@@ -696,6 +710,16 @@ func (r *resolver) finish() Result {
 		r.labels = slices.DeleteFunc(r.labels, r.isOldTeams)
 	}
 
+	// Marking it a duplicate needs the issue it duplicates, as in Linear.
+	// One already a duplicate is linked already.
+	var dup *Original
+	if s := r.state; s != nil && s.Type == model.StateDuplicate && t.StateType != model.StateDuplicate {
+		if r.in.DuplicateOf == nil {
+			return Result{Kind: NeedOriginal}
+		}
+		dup = r.in.DuplicateOf
+	}
+
 	var c model.Changes
 	if moved {
 		id := r.target.id
@@ -732,16 +756,17 @@ func (r *resolver) finish() Result {
 
 	return Result{Kind: Ready, Plan: Plan{
 		Changes:     c,
-		Summary:     r.summarize(c, fallback),
+		Summary:     r.summarize(c, fallback, dup),
 		Runs:        r.runs,
-		NothingToDo: c.Empty() && len(r.runs) == 0,
+		NothingToDo: c.Empty() && len(r.runs) == 0 && dup == nil,
 		Loose:       r.loose,
+		DuplicateOf: dup,
 	}}
 }
 
 // summarize gives one line per change actually sent, in step order, then
 // the commands.
-func (r *resolver) summarize(c model.Changes, fallback *model.State) []string {
+func (r *resolver) summarize(c model.Changes, fallback *model.State, dup *Original) []string {
 	t := r.in.Ticket
 	var lines []string
 	// Label ids already given a line.
@@ -768,7 +793,11 @@ func (r *resolver) summarize(c model.Changes, fallback *model.State) []string {
 			}
 		case itemStatus:
 			if c.StateID != nil && r.state != nil {
-				lines = append(lines, "status → "+r.state.Name)
+				line := "status → " + r.state.Name
+				if dup != nil {
+					line += " of " + dup.Identifier
+				}
+				lines = append(lines, line)
 			}
 		case itemAssign:
 			switch {

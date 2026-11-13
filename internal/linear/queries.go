@@ -124,6 +124,11 @@ const moveMutation = `mutation($id: String!, $stateId: String!) {
   issueUpdate(id: $id, input: { stateId: $stateId }) { success }
 }`
 
+// duplicateMutation links an issue to the one it duplicates.
+const duplicateMutation = `mutation($id: String!, $original: String!) {
+  issueRelationCreate(input: { issueId: $id, relatedIssueId: $original, type: duplicate }) { success }
+}`
+
 const labelFields = "nodes { id name isGroup team { id } parent { id } }"
 
 // labelsQuery is a team's labels plus the workspace's (those with no team).

@@ -75,7 +75,10 @@ type fakeClient struct {
 	applied   []model.Changes
 	assigned  []string
 	moved     []string
-	comments  []string
+	// "<duplicate uuid> <original uuid>" per MarkDuplicate.
+	duplicates   []string
+	duplicateErr error
+	comments     []string
 	// Issue search answers by term.
 	search    map[string][]model.IssueRef
 	reacts    []string
@@ -176,6 +179,12 @@ func (f *fakeClient) Move(_ context.Context, issueID, stateID string) error {
 	f.record("Move")
 	f.moved = append(f.moved, issueID+" "+stateID)
 	return nil
+}
+
+func (f *fakeClient) MarkDuplicate(_ context.Context, issueID, originalID string) error {
+	f.record("MarkDuplicate")
+	f.duplicates = append(f.duplicates, issueID+" "+originalID)
+	return f.duplicateErr
 }
 
 func (f *fakeClient) Download(_ context.Context, url string, _ int64) ([]byte, error) {

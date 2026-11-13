@@ -24,6 +24,7 @@ type Client interface {
 	Apply(ctx context.Context, issueID string, ch model.Changes) (linear.Updated, error)
 	Assign(ctx context.Context, issueID, assigneeID string) error
 	Move(ctx context.Context, issueID, stateID string) error
+	MarkDuplicate(ctx context.Context, issueID, originalID string) error
 	Download(ctx context.Context, url string, limit int64) ([]byte, error)
 }
 
@@ -117,6 +118,9 @@ type teamsDoneMsg struct {
 type outcome struct {
 	// The update went to Linear and was accepted.
 	updated bool
+	// The identifier of the issue it was linked to as a duplicate, when it
+	// was.
+	linked string
 	// Why the update failed; then no command ran.
 	updateFailed string
 	// Why a command failed; the ones after it didn't run.

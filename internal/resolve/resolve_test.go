@@ -302,6 +302,48 @@ func TestATeamMoveNeedsTheNewTeamsStatusesEvenWithNothingElseToResolve(t *testin
 	}
 }
 
+// withDuplicate is everything loaded, with a Duplicate status on PMS.
+func withDuplicate(s []action.Step, ticket Ticket) Input {
+	data := pmsData
+	data.Choices.States = append(slices.Clone(pmsData.Choices.States),
+		model.State{ID: "pms-dup", Name: "Duplicate", Type: model.StateDuplicate})
+	return Input{Steps: s, Ticket: ticket, Teams: teams, TeamData: []TeamData{data, intData}}
+}
+
+func TestADuplicateStatusNeedsTheIssueItDuplicates(t *testing.T) {
+	in := withDuplicate(steps(status("Duplicate")), pms1)
+	expect(t, in, NeedOriginal)
+
+	in.DuplicateOf = &Original{UUID: "u-2", Identifier: "PMS-2"}
+	plan := ready(t, in)
+	if deref(t, plan.Changes.StateID) != "pms-dup" {
+		t.Errorf("state = %v, want pms-dup", plan.Changes.StateID)
+	}
+	if deref(t, plan.DuplicateOf).UUID != "u-2" {
+		t.Errorf("duplicate of = %+v, want u-2", plan.DuplicateOf)
+	}
+	expectStrings(t, []string{"status → Duplicate of PMS-2"}, plan.Summary)
+
+	// Picked from the list too.
+	asked := withDuplicate(steps(ask(action.AskStatus)), pms1)
+	asked.Answers = map[int]string{0: "pms-dup"}
+	expect(t, asked, NeedOriginal)
+}
+
+func TestAnIssueAlreadyADuplicateIsntAskedAgain(t *testing.T) {
+	dup := pms1
+	dup.StateID, dup.StateName, dup.StateType = "pms-dup", "Duplicate", model.StateDuplicate
+	plan := ready(t, withDuplicate(steps(status("Duplicate")), dup))
+	if !plan.NothingToDo || plan.DuplicateOf != nil {
+		t.Errorf("plan = %+v, want nothing to do", plan)
+	}
+
+	// Any other status asks nothing either.
+	if p := ready(t, withDuplicate(steps(status("Done")), pms1)); p.DuplicateOf != nil {
+		t.Errorf("duplicate of = %+v, want none", p.DuplicateOf)
+	}
+}
+
 func TestChangesTheTicketAlreadyHasAreLeftOut(t *testing.T) {
 	plan := ready(t, loaded(steps(status("Triage")), pms1))
 	if !plan.NothingToDo || len(plan.Summary) != 0 || plan.Changes.StateID != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/delianides/linear-tui/internal/linear"
 	"github.com/delianides/linear-tui/internal/model"
 	"github.com/delianides/linear-tui/internal/preview"
+	"github.com/delianides/linear-tui/internal/resolve"
 )
 
 // The search box (F, mode find): type words and/or issue IDs, and the
@@ -20,6 +21,9 @@ import (
 // fuzzily, then Linear's search of the whole workspace once typing pauses.
 // Enter reads the picked issue full screen (the peek) without adding it
 // to any tab; esc goes back.
+//
+// The same box picks the issue another one duplicates, when you set a
+// duplicate status: Enter picks it instead.
 
 const (
 	// How many results show at once; the rest scroll.
@@ -41,6 +45,19 @@ type finder struct {
 	// search's id: only the latest pause goes on to ask.
 	results  map[string]*findResult
 	searchID int
+	// Set when the box picks the issue dupOf's issue duplicates.
+	dupOf *dupFor
+}
+
+// dupFor is an issue being marked a duplicate, waiting for the issue it
+// duplicates.
+type dupFor struct {
+	uuid       string
+	identifier string
+	// From the status picker (S): the duplicate status picked, set once the
+	// link is made. "" for an action's run, which goes on to its summary.
+	stateID   string
+	stateName string
 }
 
 type findResult struct {
@@ -80,6 +97,14 @@ func (m *Model) startFind() {
 	m.mode = modeFind
 }
 
+// startOriginal opens the search box to pick the issue d's issue
+// duplicates.
+func (m *Model) startOriginal(d dupFor) {
+	m.find = &finder{results: map[string]*findResult{}, teamKey: teamKey(d.identifier), dupOf: &d}
+	m.resetInput("")
+	m.mode = modeFind
+}
+
 func (m *Model) closeFind() {
 	m.find = nil
 	if m.mode == modeFind {
@@ -97,6 +122,13 @@ func (m *Model) onFindKey(msg tea.KeyPressMsg) {
 	switch {
 	case is(msg, "esc"):
 		m.closeFind()
+		if d := f.dupOf; d != nil {
+			if d.stateID == "" {
+				m.cancelRun()
+			} else {
+				m.setStatus(statusInfo, d.identifier+": not marked a duplicate; nothing changed")
+			}
+		}
 	case is(msg, "up", "ctrl+p", "shift+tab"):
 		f.choice = max(0, f.choice-1)
 	case is(msg, "down", "ctrl+n", "tab"):
@@ -107,6 +139,10 @@ func (m *Model) onFindKey(msg tea.KeyPressMsg) {
 		}
 		issue := list[min(f.choice, len(list)-1)]
 		m.closeFind()
+		if f.dupOf != nil {
+			m.pickOriginal(*f.dupOf, issue)
+			return
+		}
 		m.openPeek(issue)
 	default:
 		m.editInput(msg)
@@ -216,6 +252,10 @@ func (m *Model) findView() ([]model.Issue, string) {
 
 	var out []model.Issue
 	seen := map[string]bool{}
+	if f.dupOf != nil {
+		// It can't duplicate itself.
+		seen[f.dupOf.uuid] = true
+	}
 	add := func(iss model.Issue) {
 		if !seen[iss.UUID] && len(out) < findMax {
 			seen[iss.UUID] = true
@@ -288,7 +328,11 @@ func (m *Model) drawFind(s *screen) {
 	}
 	outer := m.findGeometry()
 	s.box(outer.x, outer.y, outer.w, outer.h, accentText)
-	s.print(outer.x+2, outer.y, outer.w-2, " Search Linear ", titleStyle)
+	title := " Search Linear "
+	if f.dupOf != nil {
+		title = " " + f.dupOf.identifier + " is a duplicate of… "
+	}
+	s.print(outer.x+2, outer.y, outer.w-2, title, titleStyle)
 	box := inside(outer)
 	s.print(box.x+1, box.y, box.w-1, "›", titleStyle)
 	s.print(box.x+3, box.y, box.w-4, m.input.View(), none)
@@ -329,6 +373,40 @@ func (m *Model) drawFind(s *screen) {
 	if len(list) > shown {
 		s.print(outer.x+outer.w-12, outer.y+outer.h-1, 10, fmt.Sprintf(" %d/%d ", f.choice+1, len(list)), dim)
 	}
+}
+
+// pickOriginal marks d's issue a duplicate of original: for a run, the run
+// goes on to its summary; from the status picker, it's sent now.
+func (m *Model) pickOriginal(d dupFor, original model.Issue) {
+	orig := &resolve.Original{UUID: original.UUID, Identifier: original.Identifier}
+	if d.stateID == "" {
+		r := m.run
+		if r == nil {
+			return
+		}
+		r.original = orig
+		m.advance(byKey)
+		return
+	}
+	if m.updating {
+		m.setStatus(statusInfo, "still sending the last change")
+		return
+	}
+	done := fmt.Sprintf("%s → %s of %s", d.identifier, d.stateName, orig.Identifier)
+	m.setStatus(statusInfo, done+"…")
+	ctx, client := m.ctx, m.client
+	m.spawn(func() tea.Msg {
+		// The link first: a duplicate status with nothing to say what it
+		// duplicates is what this is here to stop.
+		if err := client.MarkDuplicate(ctx, d.uuid, orig.UUID); err != nil {
+			return updatedMsg{done: done, doing: fmt.Sprintf("mark %s a duplicate of %s", d.identifier, orig.Identifier), err: err}
+		}
+		if err := client.Move(ctx, d.uuid, d.stateID); err != nil {
+			return updatedMsg{done: done, doing: fmt.Sprintf("move %s to %s (it is linked as a duplicate of %s)", d.identifier, d.stateName, orig.Identifier), err: err}
+		}
+		return updatedMsg{done: done}
+	})
+	m.updating = true
 }
 
 // ------------------------------------------------------------ the peek

@@ -462,6 +462,11 @@ func (m *Model) drawFooter(s *screen, y int) {
 	case modeFind:
 		h.put("type", "search")
 		h.put("↑/↓", "move")
+		if m.find != nil && m.find.dupOf != nil {
+			h.put("enter", "mark duplicate")
+			h.put("esc", "cancel")
+			return
+		}
 		h.put("enter", "open")
 		h.put("esc", "close")
 		return

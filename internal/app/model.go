@@ -372,7 +372,9 @@ type run struct {
 	issue model.Issue
 	// Per step index: the id picked when it asked. Missing until then.
 	answers map[int]string
-	plan    *resolve.Plan
+	// The issue it duplicates, once picked (a duplicate status asks).
+	original *resolve.Original
+	plan     *resolve.Plan
 	// The issue's labels and cycle are in (with the rest of ticket, fresh
 	// from Linear).
 	labelsLoaded bool

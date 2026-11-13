@@ -589,6 +589,16 @@ func (c *Client) Assign(ctx context.Context, issueID, assigneeID string) error {
 	return success(body, "issueUpdate")
 }
 
+// MarkDuplicate links the issue to originalID as its duplicate, as Linear's
+// "Mark as duplicate of" does. Its status is set on its own (Move, Apply).
+func (c *Client) MarkDuplicate(ctx context.Context, issueID, originalID string) error {
+	body, err := c.post(ctx, duplicateMutation, map[string]any{"id": issueID, "original": originalID}, unsentOnly)
+	if err != nil {
+		return err
+	}
+	return success(body, "issueRelationCreate")
+}
+
 // Move puts the issue in another workflow state.
 func (c *Client) Move(ctx context.Context, issueID, stateID string) error {
 	body, err := c.post(ctx, moveMutation, map[string]any{"id": issueID, "stateId": stateID}, unsentOnly)
