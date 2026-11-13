@@ -50,6 +50,9 @@ const (
 	StepPriority // Priority
 	StepRun      // Value: a command template, rendered like Action.Command
 	StepAsk      // Ask
+	// Value: another action's slug. Only in config, before loading puts
+	// that action's steps in its place; an Action never has one.
+	StepAction
 )
 
 // Step is one thing an action does: change the issue in Linear, or run a
@@ -64,7 +67,7 @@ type Step struct {
 
 // IsLinear reports whether this step changes the issue in Linear
 // (everything but StepRun).
-func (s Step) IsLinear() bool { return s.Kind != StepRun }
+func (s Step) IsLinear() bool { return s.Kind != StepRun && s.Kind != StepAction }
 
 type Action struct {
 	// What the action is called, in the menu and in keybindings: lowercase

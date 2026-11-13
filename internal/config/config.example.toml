@@ -69,6 +69,10 @@
 #                                   ("status" "team" "labels" "assignee")
 # and a step that runs a shell command, with the placeholders above:
 #     { run = "open {{url}}" }
+# A step can also run another action (yours, or a default like
+# copy-url): its steps go in that step's place, so its Linear changes
+# join this action's one update, and its commands run after it.
+#     { action = "copy-url" }
 # Actions that change Linear show a summary and ask first; on an action,
 # set confirm = false to skip that, or true to always ask.
 

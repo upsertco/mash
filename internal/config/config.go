@@ -301,6 +301,11 @@ func validate(file File) (Config, error) {
 		}
 	}
 
+	actions, err := expandActions(actions, file.DisableDefaults)
+	if err != nil {
+		return Config{}, err
+	}
+
 	bindings, err := mergeBindings(file, actions)
 	if err != nil {
 		return Config{}, err
@@ -366,6 +371,75 @@ func checkAction(a ActionEntry) (action.Action, error) {
 	return action.Action{Slug: a.Slug, Steps: steps, Command: a.Command, Confirm: a.Confirm}, nil
 }
 
+// builtinAsks is the step to write in place of a built-in action named
+// in an action step.
+var builtinAsks = map[string]string{
+	"status": `{ ask = "status" }`,
+	"team":   `{ ask = "team" }`,
+	"assign": `{ ask = "assignee" }`,
+}
+
+// expandActions puts each action step's action's steps in its place, so
+// running an action never has to look another up. An action with no
+// action step is left as it is.
+func expandActions(actions []action.Action, disabled []string) ([]action.Action, error) {
+	bySlug := make(map[string]action.Action, len(actions))
+	for _, a := range actions {
+		bySlug[a.Slug] = a
+	}
+	out := make([]action.Action, len(actions))
+	for i, a := range actions {
+		if !slices.ContainsFunc(a.Steps, func(s action.Step) bool { return s.Kind == action.StepAction }) {
+			out[i] = a
+			continue
+		}
+		steps, err := expandSteps(a.Steps, bySlug, disabled, []string{a.Slug})
+		if err != nil {
+			return nil, err
+		}
+		a.Steps = steps
+		out[i] = a
+	}
+	return out, nil
+}
+
+// expandSteps is steps with each action step replaced by that action's
+// steps, themselves expanded. path is the chain of actions so far, the
+// one being loaded first.
+func expandSteps(steps []action.Step, bySlug map[string]action.Action, disabled, path []string) ([]action.Step, error) {
+	var out []action.Step
+	for _, s := range steps {
+		if s.Kind != action.StepAction {
+			out = append(out, s)
+			continue
+		}
+		slug := s.Value
+		if slices.Contains(BuiltinActions, slug) {
+			if ask, ok := builtinAsks[slug]; ok {
+				return nil, fmt.Errorf("action %q: %q is built in, so it can't be a step; write %s", path[0], slug, ask)
+			}
+			return nil, fmt.Errorf("action %q: %q is built in, so it can't be a step", path[0], slug)
+		}
+		target, ok := bySlug[slug]
+		if !ok {
+			if slices.Contains(disabled, slug) {
+				return nil, fmt.Errorf("action %q: runs %q, which disable_defaults turns off", path[0], slug)
+			}
+			return nil, fmt.Errorf("action %q: no action %q to run", path[0], slug)
+		}
+		chain := append(slices.Clone(path), slug)
+		if slices.Contains(path, slug) {
+			return nil, fmt.Errorf("action %q runs itself: %s", path[0], strings.Join(chain, " → "))
+		}
+		inner, err := expandSteps(target.AllSteps(), bySlug, disabled, chain)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, inner...)
+	}
+	return out, nil
+}
+
 // isSlug: lowercase letters, digits and dashes, starting with a letter or
 // digit.
 func isSlug(s string) bool {
@@ -403,6 +477,7 @@ var stepExamples = []struct{ key, example string }{
 	{"priority", `{ priority = "urgent" }`},
 	{"ask", `{ ask = "team" }`},
 	{"run", `{ run = "open {{url}}" }`},
+	{"action", `{ action = "copy-url" }`},
 }
 
 func stepExample(key string) string {
@@ -440,7 +515,7 @@ func parseStep(raw any) (action.Step, error) {
 	wrongType := fmt.Errorf("write %s like %s", key, stepExample(key))
 
 	switch key {
-	case "status", "team", "assign", "run":
+	case "status", "team", "assign", "run", "action":
 		s, ok := value.(string)
 		if !ok {
 			return action.Step{}, wrongType
@@ -451,6 +526,7 @@ func parseStep(raw any) (action.Step, error) {
 		kind := map[string]action.StepKind{
 			"status": action.StepStatus, "team": action.StepTeam,
 			"assign": action.StepAssign, "run": action.StepRun,
+			"action": action.StepAction,
 		}[key]
 		return action.Step{Kind: kind, Value: s}, nil
 

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -166,7 +167,9 @@ func TestBadStepsAreCaught(t *testing.T) {
 		{`{ status = "a", team = "b" }`, "each step has exactly one key, like { status = \"Done\" }; this one has status, team"},
 		{`{}`, "each step has exactly one key"},
 		{`"Done"`, "each step is a table with one key"},
-		{`{ stauts = "Done" }`, `unknown step "stauts"; use status, team, add_labels, remove_labels, assign, unassign, priority, ask or run`},
+		{`{ stauts = "Done" }`, `unknown step "stauts"; use status, team, add_labels, remove_labels, assign, unassign, priority, ask, run or action`},
+		{`{ action = " " }`, `action "x": action has an empty name`},
+		{`{ action = true }`, `write action like { action = "copy-url" }`},
 		{`{ status = 1 }`, `write status like { status = "Done" }`},
 		{`{ add_labels = "Bug" }`, `write add_labels like { add_labels = ["Bug"] }`},
 		{`{ unassign = false }`, "write unassign like { unassign = true }"},
@@ -176,6 +179,63 @@ func TestBadStepsAreCaught(t *testing.T) {
 	for _, tt := range tests {
 		expectErr(t, step(tt.step), tt.want)
 	}
+}
+
+func TestAnActionStepPutsThatActionsStepsInItsPlace(t *testing.T) {
+	cfg := parseOK(t, `
+[[actions]]
+slug = "status-tab"
+confirm = false
+steps = [{ ask = "status" }, { action = "tab" }, { action = "copy-url" }]
+
+[[actions]]
+slug = "tab"
+steps = [{ add_labels = ["Seen"] }, { action = "note" }]
+
+[[actions]]
+slug = "note"
+command = "echo {{status}}"
+`)
+	a := cfg.Actions[0]
+	want := []action.Step{
+		{Kind: action.StepAsk, Ask: action.AskStatus},
+		{Kind: action.StepAddLabels, Labels: []string{"Seen"}},
+		{Kind: action.StepRun, Value: "echo {{status}}"},
+		{Kind: action.StepRun, Value: "printf %s {{url}} | pbcopy"},
+	}
+	if !reflect.DeepEqual(a.Steps, want) {
+		t.Fatalf("steps = %+v", a.Steps)
+	}
+	// The outer action's confirm decides.
+	if a.Confirms() {
+		t.Error("status-tab confirms")
+	}
+	// The chained ones are still actions of their own, expanded too.
+	if got := cfg.Actions[1].Steps; len(got) != 2 || got[1].Kind != action.StepRun {
+		t.Errorf("tab = %+v", got)
+	}
+	if cfg.Actions[2].Command != "echo {{status}}" || len(cfg.Actions[2].Steps) != 0 {
+		t.Errorf("note = %+v", cfg.Actions[2])
+	}
+}
+
+func TestBadActionStepsAreCaughtOnLoad(t *testing.T) {
+	expectErr(t, "[[actions]]\nslug = \"a\"\nsteps = [{ action = \"nope\" }]\n", `action "a": no action "nope" to run`)
+	expectErr(t, "disable_defaults = [\"copy-url\"]\n[[actions]]\nslug = \"a\"\nsteps = [{ action = \"copy-url\" }]\n",
+		`action "a": runs "copy-url", which disable_defaults turns off`)
+	expectErr(t, "[[actions]]\nslug = \"a\"\nsteps = [{ action = \"status\" }]\n",
+		`action "a": "status" is built in, so it can't be a step; write { ask = "status" }`)
+	expectErr(t, "[[actions]]\nslug = \"a\"\nsteps = [{ action = \"comment\" }]\n", `"comment" is built in, so it can't be a step`)
+	expectErr(t, "[[actions]]\nslug = \"a\"\nsteps = [{ action = \"a\" }]\n", `action "a" runs itself: a → a`)
+	expectErr(t, `
+[[actions]]
+slug = "a"
+steps = [{ action = "b" }]
+
+[[actions]]
+slug = "b"
+steps = [{ run = "true" }, { action = "a" }]
+`, `action "a" runs itself: a → b → a`)
 }
 
 func TestKeybindingsAddToDefaultsReplaceAndUnbind(t *testing.T) {
