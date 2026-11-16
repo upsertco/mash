@@ -1,0 +1,184 @@
+{
+ "data": {
+  "issue": {
+   "id": "00000000-0000-0000-0000-000000000001",
+   "identifier": "PMS-11842",
+   "title": "[Monitor] Guest check-in slow for one hotel: hotel-0001 (production us-west-2)",
+   "url": "https://linear.app/acme/issue/PMS-11842/monitor-guest-check-in-slow-for-one-hotel-hotel-0001-production",
+   "branchName": "drew/pms-11842-monitor-guest-check-in-slow-for-one-hotel",
+   "priority": 3,
+   "description": "## Guest check-in slow for one hotel: hotel-0001 (production us-west-2)\n\n* **Severity:** `S3`\n* **Team:** `qa`\n* **Service:** `acme`\n\nHotel hotel-0001 had 5 or more guest check-in loads over 5 seconds in the last 30 minutes, and at least half of its loads were that slow, for 20 minutes.\n\nCluster: prod-main-us-west-2\nRegion: us-west-2\n\nGET /guest_api/reservations/{hotel}/{slug} (url_name guest_guest_reservation_api) is the first call the contactless check-in page makes. Typical load is under 1 s. This alert means most of one hotel's guests are waiting over 5 s.\n\nIf many hotels fire at once, the whole route is slow, not one hotel.\n\nInvestigation:\n\n1. In Monitor Logs, take one slow load's correlation_id and list the logs with it. Look for request_logger.pms_gateway.client.started and .finished: the gap between them is time spent waiting on the PMS. Slow hotels seen so far wait on the pay-routings and charges calls.\n2. Compare query_count with a fast load. A count in the hundreds means a per-row query, not the PMS.\n3. Check whether a acme deploy landed in the last few hours.\n\nTrend for this and the other site performance routes: [https://app.example.net/dashboards/00000000-0000-0000-0000-000000000002?backendId=acme-backend&tenantUUID=00000000-0000-0000-0000-000000000003](<https://app.example.net/dashboards/00000000-0000-0000-0000-000000000002?backendId=acme-backend&tenantUUID=00000000-0000-0000-0000-000000000003>)\n\nOwner: QA, project Site performance monitoring (QA-1332).\n\n[View Alert in Monitor](<https://app.example.net/monitors/issues?backendId=acme-backend&resolve_timerange=true&selectedObjectId=393c2464534c21e6&tenantUUID=00000000-0000-0000-0000-000000000003>)\n\n<!-- monitor-alert:393c2464534c21e6 -->",
+   "slaBreachesAt": "2026-11-16T15:04:59.043Z",
+   "updatedAt": "2026-11-13T22:57:18.672Z",
+   "createdAt": "2026-11-13T15:04:57.243Z",
+   "assignee": null,
+   "state": {
+    "id": "00000000-0000-0000-0000-000000000004",
+    "name": "Done",
+    "type": "completed",
+    "color": "#4cb782"
+   },
+   "team": {
+    "id": "00000000-0000-0000-0000-000000000005",
+    "key": "PMS",
+    "name": "PMS Engineering"
+   },
+   "project": null,
+   "projectMilestone": null,
+   "cycle": {
+    "number": 208,
+    "name": null
+   },
+   "labels": {
+    "nodes": [
+     {
+      "name": "Vendor X",
+      "parent": {
+       "name": "PMS / Integration Type"
+      }
+     },
+     {
+      "name": "Troubleshooting: Other",
+      "parent": {
+       "name": "Troubleshooting"
+      }
+     },
+     {
+      "name": "Brand",
+      "parent": {
+       "name": "Hotels"
+      }
+     },
+     {
+      "name": "Feature / GMS: Check-in",
+      "parent": null
+     },
+     {
+      "name": "Routed by AI",
+      "parent": null
+     },
+     {
+      "name": "Region: NA",
+      "parent": {
+       "name": "Region"
+      }
+     },
+     {
+      "name": "Oncall",
+      "parent": null
+     },
+     {
+      "name": "Workup",
+      "parent": null
+     },
+     {
+      "name": "Workup: Investigated",
+      "parent": null
+     },
+     {
+      "name": "Next Step: No Action",
+      "parent": {
+       "name": "Next Step"
+      }
+     }
+    ]
+   },
+   "relations": {
+    "nodes": [
+     {
+      "type": "related",
+      "relatedIssue": {
+       "identifier": "QA-1359",
+       "title": "Per-hotel daily alert for guest check-in loads that are mostly slow",
+       "state": {
+        "name": "In Progress"
+       }
+      }
+     },
+     {
+      "type": "related",
+      "relatedIssue": {
+       "identifier": "PMS-11828",
+       "title": "[Monitor] Guest check-in slow for one hotel: hotel-0002 (production us-west-2)",
+       "state": {
+        "name": "Done"
+       }
+      }
+     }
+    ]
+   },
+   "inverseRelations": {
+    "nodes": []
+   },
+   "children": {
+    "nodes": []
+   },
+   "attachments": {
+    "nodes": []
+   },
+   "comments": {
+    "nodes": [
+     {
+      "id": "00000000-0000-0000-0000-000000000006",
+      "body": "## Investigation: ONC-28374 — Guest check-in slow for one hotel: hotel-0001\n\n**Hotel:** Example Hotel (hotel-0001, hotel 100001) · **Region:** us-west-2 · **Team:** PMS\n\n**CS summary:** This hotel checks live room availability with the property system in real time, which takes extra seconds, and one guest's repeated loads in a short window triggered an automated alert. No guest-facing issue occurred and no action is needed.\n\n**Links:** [Hotel admin](<https://www.example.com/acme-admin/hotels/hotel/100001/change/>) · [Gateway account](<https://gateway.example.com/acme-admin/gateway/account/?q=00000000-0000-0000-0000-000000000007>) · [Hotel logs](<https://app.example.net/logs?duration=Last+30+days&src_env=production&src_cluster=prod-main-us-west-2&filters=%5B%22CTX_hotel_uuid%3A00000000-0000-0000-0000-000000000008%22%2C%22env%3Aproduction%22%5D>)\n\n### Next step\n\n**No action / expected** (bucket 8): working as designed, plus a known monitor-calibration gap. Owner: `nobody`. Done when: this explanation is recorded on the ticket.\n\n### Hypothesis: inherent per-request cost plus alert noise\n\nIs it possible this hotel's check-in page is slow by design (a synchronous live-PMS availability call plus room-upgrade/registration-card work), and the alert fired because one guest's loads landed in a short burst at a low-traffic hotel whose monitor already misfires on this pattern?\n\n**Confidence:** medium | **Cause:** expected_behavior\n\n**Evidence:**\n\n* All 5 loads over 5s (5230-7956ms) came from one reservation slug and one client IP within a 13-second window (14:31:29-14:31:42Z); nothing else at this hotel was slow in the window checked.\n* The only PMS call, `POST /api/availabilities/`, took 1.68-4.18s; Vendor X itself answered in under 1.1s with 200, no timeouts or errors anywhere.\n* The route is healthy fleet-wide (36,310 loads, p50 908ms, p90 1898ms); one app version served throughout, no deploy.\n* No slow load logged after 14:34:32Z, so the ticket's \"sustained 20 minutes\" isn't supported by the logs.\n* QA-1359 (open) independently documents this monitor misfires on low-traffic hotels like this one.\n\n**Disconfirming test:** 5+ slow loads from multiple distinct guests, sustained 20 minutes, recurring on a later day.\n\n### Verify and fix\n\n1. Pull a correlation-ID-scoped trace for one of the five slow loads to split Acme/gateway/PMS time precisely.\n\n### Other causes\n\nViable: known_issue (QA-1359), transient (no recurrence). Unlikely: code_bug, configuration (settings intentional). Ruled out: credentials (all PMS calls 200/201). Unchecked: webhook, network/vendor_outage past aggregate counts.\n\n### Related tickets\n\n* [PMS-11828](https://linear.app/acme/issue/PMS-11828/monitor-guest-check-in-slow-for-one-hotel-hotel-0002-production-us): same alert, different (Vendor Y) mechanism, Triage.\n* [QA-1359](https://linear.app/acme/issue/QA-1359/per-hotel-daily-alert-for-guest-check-in-loads-that-are-mostly-slow): monitor calibration for low-traffic hotels, In Progress.",
+      "createdAt": "2026-11-13T15:24:36.782Z",
+      "parent": {
+       "id": "00000000-0000-0000-0000-000000000009"
+      },
+      "user": {
+       "name": "Workup"
+      },
+      "botActor": null,
+      "externalUser": null
+     },
+     {
+      "id": "00000000-0000-0000-0000-000000000010",
+      "body": "This Monitor alert has resolved. However, human investigation may still be needed.",
+      "createdAt": "2026-11-13T15:15:24.120Z",
+      "parent": null,
+      "user": {
+       "name": "Acme Support"
+      },
+      "botActor": null,
+      "externalUser": null
+     },
+     {
+      "id": "00000000-0000-0000-0000-000000000011",
+      "body": "# Triage Info\n\n**Summary:** Most contactless guest check-in page loads for hotel hotel-0001 have exceeded 5 seconds for at least 20 minutes. The affected endpoint is the initial reservation call used during guest check-in.\n**Team Recommendation:** [`pms`](<https://linear.app/acme/team/PMS/all>) (high confidence)\n*Suspected PMS gateway latency affecting contactless check-in routes to PMS Engineering.*\n**Urgency:** Medium (high confidence)\n*A primary guest check-in workflow is significantly degraded for one hotel, but it remains functional and no outage is reported.*\n\n---\n\nFound the following information:\n\n### Hotels\n\n* **Example Hotel**: [Admin](<https://www.example.com/acme-admin/hotels/hotel/100001/change/>) | [Gateway account (Vendor X)](<https://gateway.example.com/acme-admin/gateway/account/?q=00000000-0000-0000-0000-000000000007>)\n  * :gc: Logs: [Hotel](<https://app.example.net/logs?duration=Last+7+days&src_env=production&src_cluster=prod-main-us-west-2&filters=%5B%22CTX_hotel_slug_name%3Ahotel-0001%22%2C%22env%3Aproduction%22%2C%22namespace%3Aacme%22%5D>) | [Gateway](<https://app.example.net/logs?duration=Last+7+days&src_env=production&src_cluster=prod-main-us-west-2&filters=%5B%22CTX_account_uuid%3A00000000-0000-0000-0000-000000000007%22%2C%22env%3Aproduction%22%2C%22namespace%3Agateway%22%5D>)\n  * :gc: Dashboards: [Account Health](<https://app.example.net/dashboards/00000000-0000-0000-0000-000000000012?src_cluster=prod-main-ap-southeast-1,prod-main-eu-central-1,prod-main-us-west-2&src_env=production&duration=Last+hour&variables=%7B%22%24CTX_account_uuid%22%3A%7B%22name%22%3A%22CTX_account_uuid%22%2C%22key%22%3A%22CTX_account_uuid%22%2C%22values%22%3A%5B%2200000000-0000-0000-0000-000000000007%22%5D%7D%7D>)\n  * Site ID: `0001`\n\n+++ **Assumptions**\n\n**Team Recommendation**\n\n* \"time spent waiting on the PMS\" → latency is likely in the PMS integration layer rather than the check-in UI\n\n+++",
+      "createdAt": "2026-11-13T15:05:20.636Z",
+      "parent": {
+       "id": "00000000-0000-0000-0000-000000000009"
+      },
+      "user": {
+       "name": "Workup"
+      },
+      "botActor": null,
+      "externalUser": null
+     },
+     {
+      "id": "00000000-0000-0000-0000-000000000009",
+      "body": "This thread is for an agent session with workup.",
+      "createdAt": "2026-11-13T15:05:20.283Z",
+      "parent": null,
+      "user": null,
+      "botActor": {
+       "name": "Linear"
+      },
+      "externalUser": null
+     },
+     {
+      "id": "00000000-0000-0000-0000-000000000013",
+      "body": "This issue was automatically routed by AI. If the issue does not belong with this team, please move it to the correct team and add the label [Misrouted](https://linear.app/acme/issue-label/misrouted).",
+      "createdAt": "2026-11-13T15:05:19.906Z",
+      "parent": null,
+      "user": {
+       "name": "Acme Agent"
+      },
+      "botActor": null,
+      "externalUser": null
+     }
+    ]
+   }
+  }
+ }
+}

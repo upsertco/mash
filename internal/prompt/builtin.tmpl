@@ -1,1 +1,69 @@
-{{define "agent"}}{{end}}
+{{- /*
+The built-in "agent" template: Linear's "copy context for agent" text.
+Each layer is its own {{define}}, so a user template can replace one.
+List layers write "\n<line>" per item, so an empty list writes nothing.
+*/ -}}
+
+{{define "agent" -}}
+Work on Linear issue {{.id}}:
+
+Suggested branch name: {{.branch}}
+
+{{template "agent.issue" .}}
+{{- range .threads}}
+
+{{template "agent.thread" .}}
+{{- end}}
+{{- end}}
+
+{{define "agent.issue" -}}
+<issue identifier="{{.id}}">
+<title>{{.title}}</title>
+{{- if .description}}
+<description>
+{{.description}}
+</description>
+{{- end}}
+<team name="{{.team_name}}"/>
+{{- template "agent.labels" .}}
+{{- template "agent.relations" .}}
+{{- template "agent.sub_issues" .}}
+{{- template "agent.attachments" .}}
+</issue>
+{{- end}}
+
+{{define "agent.labels"}}{{range .labels}}
+<label>{{if .group}}{{.group}} › {{end}}{{.name}}</label>{{end}}{{end}}
+
+{{define "agent.relations"}}{{if .relations}}
+<issue-relations>{{range .relations}}
+<{{.type}}>{{range .issues}}
+<issue-ref identifier="{{.id}}" title="{{.title}}"/>{{end}}
+</{{.type}}>{{end}}
+</issue-relations>{{end}}{{end}}
+
+{{define "agent.sub_issues"}}{{if .sub_issues}}
+<sub-issues>{{range .sub_issues}}
+<issue-ref identifier="{{.id}}" title="{{.title}}" status="{{.status}}"/>{{end}}
+</sub-issues>{{end}}{{end}}
+
+{{define "agent.attachments"}}{{if .attachments}}
+<attachments>{{range .attachments}}
+<attachment title="{{.title}}"{{if .subtitle}} subtitle="{{.subtitle}}"{{end}} url="{{.url}}" source="{{.source}}"/>{{end}}
+</attachments>{{end}}{{end}}
+
+{{define "agent.thread" -}}
+<comment-thread comment-id="{{.id}}">
+{{- if .inline}}{{range .comments}}{{template "agent.comment" .}}{{end}}</comment-thread>
+{{- else}}{{range .comments}}
+{{template "agent.comment" .}}{{end}}
+</comment-thread>
+{{- end}}
+{{- end}}
+
+{{define "agent.comment" -}}
+<comment author="{{.author}}" created-at="{{.created}}">
+{{- if .inline}}{{.body}}{{else}}
+{{.body}}
+{{end}}</comment>
+{{- end}}
