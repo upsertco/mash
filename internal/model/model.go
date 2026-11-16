@@ -508,3 +508,45 @@ func (c Changes) Empty() bool {
 		c.Priority == nil && !c.ClearCycle &&
 		len(c.AddLabelIDs) == 0 && len(c.RemoveLabelIDs) == 0
 }
+
+// Prompt is what a template sees of one issue, as Linear has it now.
+type Prompt struct {
+	Issue Issue
+	// The team's name ("PMS Engineering"); Issue.Team is its key.
+	TeamName    string
+	Labels      []PromptLabel
+	Relations   []PromptRelation
+	SubIssues   []PromptIssue
+	Attachments []PromptAttachment
+	// Top-level comments, oldest first, each with its replies.
+	Threads []PromptThread
+}
+
+// PromptLabel is a label; Group is its parent label's name, "" when it
+// isn't in a group.
+type PromptLabel struct{ Name, Group string }
+
+// PromptIssue is another issue: ID is its identifier ("PMS-123"), Status
+// its state's name.
+type PromptIssue struct{ ID, Title, Status string }
+
+// PromptRelation is the issues related one way: Type is related, blocks,
+// blocked-by, duplicate-of or duplicated-by.
+type PromptRelation struct {
+	Type   string
+	Issues []PromptIssue
+}
+
+// PromptAttachment is a link on the issue, such as a GitHub PR. Source is
+// Linear's sourceType ("github", "api", ...); Created is ISO-8601 UTC.
+type PromptAttachment struct{ Title, Subtitle, URL, Source, Created string }
+
+// PromptThread is a top-level comment and its replies, oldest first. ID is
+// the top-level comment's, even when that comment is left out.
+type PromptThread struct {
+	ID       string
+	Comments []PromptComment
+}
+
+// PromptComment is one comment; Created is ISO-8601 UTC.
+type PromptComment struct{ ID, Author, Created, Body string }

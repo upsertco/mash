@@ -1,0 +1,152 @@
+package linear
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/delianides/linear-tui/internal/model"
+)
+
+// promptBody wraps issue fields (JSON, without braces) in a promptQuery
+// answer with the fields every issue has.
+func promptBody(fields string) []byte {
+	return []byte(`{"data":{"issue":{
+	  "id":"u1","identifier":"PMS-1","title":"A","url":"https://linear.app/acme/issue/PMS-1/a",
+	  "branchName":"drew/pms-1-a","priority":0,"description":"D",
+	  "state":{"id":"s1","name":"Triage","type":"triage","color":"#aaaaaa"},
+	  "team":{"id":"t1","key":"PMS","name":"PMS Engineering"},
+	  "labels":{"nodes":[]},"relations":{"nodes":[]},"inverseRelations":{"nodes":[]},
+	  "children":{"nodes":[]},"attachments":{"nodes":[]},"comments":{"nodes":[]}` + fields + `}}}`)
+}
+
+func mustPrompt(t *testing.T, fields string) model.Prompt {
+	t.Helper()
+	p, err := decodePrompt(promptBody(fields))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestPromptIssueAndTeamName(t *testing.T) {
+	p := mustPrompt(t, "")
+	if p.Issue.Identifier != "PMS-1" || p.Issue.Branch != "drew/pms-1-a" || p.Issue.Team != "PMS" || p.Issue.Status != "Triage" {
+		t.Fatalf("issue = %+v", p.Issue)
+	}
+	if p.TeamName != "PMS Engineering" {
+		t.Fatalf("team name = %q", p.TeamName)
+	}
+}
+
+func TestPromptLabelsKeepGroupAndOrder(t *testing.T) {
+	p := mustPrompt(t, `,"labels":{"nodes":[
+	  {"name":"Synxis SPH","parent":{"name":"PMS / Integration Type"}},
+	  {"name":"Oncall","parent":null}]}`)
+	want := []model.PromptLabel{{Name: "Synxis SPH", Group: "PMS / Integration Type"}, {Name: "Oncall"}}
+	if !reflect.DeepEqual(p.Labels, want) {
+		t.Fatalf("labels = %+v", p.Labels)
+	}
+}
+
+func TestPromptRelationsMergeBothWaysAndSort(t *testing.T) {
+	p := mustPrompt(t, `,"relations":{"nodes":[
+	  {"type":"related","relatedIssue":{"identifier":"QA-1359","title":"Q","state":{"name":"Todo"}}},
+	  {"type":"related","relatedIssue":{"identifier":"PMS-11828","title":"P","state":{"name":"Triage"}}},
+	  {"type":"blocks","relatedIssue":{"identifier":"PMS-3","title":"B","state":{"name":"Todo"}}},
+	  {"type":"duplicate","relatedIssue":{"identifier":"PMS-6","title":"O","state":{"name":"Done"}}},
+	  {"type":"similar","relatedIssue":{"identifier":"PMS-9","title":"S","state":{"name":"Todo"}}}]},
+	  "inverseRelations":{"nodes":[
+	  {"type":"blocks","issue":{"identifier":"PMS-4","title":"C","state":{"name":"Todo"}}},
+	  {"type":"duplicate","issue":{"identifier":"PMS-5","title":"E","state":{"name":"Duplicate"}}},
+	  {"type":"similar","issue":{"identifier":"PMS-8","title":"S","state":{"name":"Todo"}}}]}`)
+	want := []model.PromptRelation{
+		{Type: "related", Issues: []model.PromptIssue{{ID: "PMS-11828", Title: "P", Status: "Triage"}, {ID: "QA-1359", Title: "Q", Status: "Todo"}}},
+		{Type: "blocks", Issues: []model.PromptIssue{{ID: "PMS-3", Title: "B", Status: "Todo"}}},
+		{Type: "blocked-by", Issues: []model.PromptIssue{{ID: "PMS-4", Title: "C", Status: "Todo"}}},
+		{Type: "duplicate-of", Issues: []model.PromptIssue{{ID: "PMS-6", Title: "O", Status: "Done"}}},
+		{Type: "duplicated-by", Issues: []model.PromptIssue{{ID: "PMS-5", Title: "E", Status: "Duplicate"}}},
+	}
+	if !reflect.DeepEqual(p.Relations, want) {
+		t.Fatalf("relations = %+v", p.Relations)
+	}
+}
+
+func TestPromptThreadsGroupRepliesOldestFirst(t *testing.T) {
+	// Newest first, as the API sends them.
+	p := mustPrompt(t, `,"comments":{"nodes":[
+	  {"id":"r1","body":"reply","createdAt":"2026-11-13T15:30:00.000Z","parent":{"id":"c1"},"user":{"name":"Ada"}},
+	  {"id":"c2","body":"second","createdAt":"2026-11-13T15:20:00.000Z","parent":null,"user":{"name":"Bo"}},
+	  {"id":"c1","body":"first","createdAt":"2026-11-13T15:10:00.000Z","parent":null,"user":{"name":"Cy"}}]}`)
+	want := []model.PromptThread{
+		{ID: "c1", Comments: []model.PromptComment{
+			{ID: "c1", Author: "Cy", Created: "2026-11-13T15:10:00.000Z", Body: "first"},
+			{ID: "r1", Author: "Ada", Created: "2026-11-13T15:30:00.000Z", Body: "reply"},
+		}},
+		{ID: "c2", Comments: []model.PromptComment{{ID: "c2", Author: "Bo", Created: "2026-11-13T15:20:00.000Z", Body: "second"}}},
+	}
+	if !reflect.DeepEqual(p.Threads, want) {
+		t.Fatalf("threads = %+v", p.Threads)
+	}
+}
+
+func TestPromptDropsTheAgentSessionRootButKeepsItsID(t *testing.T) {
+	root := `{"id":"s1","body":"This thread is for an agent session with workup.","createdAt":"2026-11-13T15:05:20.283Z","parent":null,"user":null,"botActor":{"name":"Linear"}}`
+	p := mustPrompt(t, `,"comments":{"nodes":[
+	  {"id":"r1","body":"Triage Info","createdAt":"2026-11-13T15:05:20.636Z","parent":{"id":"s1"},"user":{"name":"Workup"}},`+root+`]}`)
+	want := []model.PromptThread{{ID: "s1", Comments: []model.PromptComment{
+		{ID: "r1", Author: "Workup", Created: "2026-11-13T15:05:20.636Z", Body: "Triage Info"},
+	}}}
+	if !reflect.DeepEqual(p.Threads, want) {
+		t.Fatalf("threads = %+v", p.Threads)
+	}
+	// With no replies, there's no thread at all.
+	if p := mustPrompt(t, `,"comments":{"nodes":[`+root+`]}`); len(p.Threads) != 0 {
+		t.Fatalf("threads = %+v", p.Threads)
+	}
+}
+
+func TestPromptCommentAuthor(t *testing.T) {
+	p := mustPrompt(t, `,"comments":{"nodes":[
+	  {"id":"c3","body":"x","createdAt":"3","parent":null,"user":null,"botActor":null,"externalUser":{"name":"Ext"}},
+	  {"id":"c2","body":"x","createdAt":"2","parent":null,"user":null,"botActor":{"name":"Bot"}},
+	  {"id":"c1","body":"x","createdAt":"1","parent":null,"user":{"name":"Person"},"botActor":{"name":"Bot"}}]}`)
+	var got []string
+	for _, th := range p.Threads {
+		got = append(got, th.Comments[0].Author)
+	}
+	if want := []string{"Person", "Bot", "Ext"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("authors = %v", got)
+	}
+}
+
+func TestPromptAttachmentsOldestFirst(t *testing.T) {
+	p := mustPrompt(t, `,"attachments":{"nodes":[
+	  {"title":"New","subtitle":null,"url":"https://b","sourceType":"github","createdAt":"2026-11-12T00:00:00.000Z"},
+	  {"title":"Old","subtitle":"draft","url":"https://a","sourceType":"api","createdAt":"2026-10-06T00:00:00.000Z"}]}`)
+	want := []model.PromptAttachment{
+		{Title: "Old", Subtitle: "draft", URL: "https://a", Source: "api", Created: "2026-10-06T00:00:00.000Z"},
+		{Title: "New", URL: "https://b", Source: "github", Created: "2026-11-12T00:00:00.000Z"},
+	}
+	if !reflect.DeepEqual(p.Attachments, want) {
+		t.Fatalf("attachments = %+v", p.Attachments)
+	}
+}
+
+func TestPromptSubIssuesKeepAPIOrder(t *testing.T) {
+	p := mustPrompt(t, `,"children":{"nodes":[
+	  {"identifier":"EE-2950","title":"Close","state":{"name":"In Review"}},
+	  {"identifier":"EE-2938","title":"Zombies","state":{"name":"Done"}}]}`)
+	want := []model.PromptIssue{{ID: "EE-2950", Title: "Close", Status: "In Review"}, {ID: "EE-2938", Title: "Zombies", Status: "Done"}}
+	if !reflect.DeepEqual(p.SubIssues, want) {
+		t.Fatalf("sub-issues = %+v", p.SubIssues)
+	}
+}
+
+func TestPromptIssueNotFound(t *testing.T) {
+	_, err := decodePrompt([]byte(`{"data":{"issue":null}}`))
+	var e *Error
+	if !errors.As(err, &e) || e.Kind != ErrNotFound {
+		t.Fatalf("err = %v", err)
+	}
+}

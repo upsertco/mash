@@ -58,6 +58,22 @@ var bookmarksQuery = "query($ids: [ID!], $after: String) { issues(filter: { id: 
 // issueQuery: `issue(id:)` takes the uuid or the identifier (`PMS-123`).
 const issueQuery = "query($id: String!) { issue(id: $id) {" + nodeFields + "} }"
 
+// promptQuery is what a template needs from one issue: the issue now,
+// with its labels, relations both ways, sub-issues, attachments and
+// comments. nodeFields' `team { id key }` merges with `team { name }`.
+const promptQuery = "query($id: String!) { issue(id: $id) {" + nodeFields + `
+  team { name }
+  labels(first: 50) { nodes { name parent { name } } }
+  relations(first: 50) { nodes { type relatedIssue { identifier title state { name } } } }
+  inverseRelations(first: 50) { nodes { type issue { identifier title state { name } } } }
+  children(first: 50) { nodes { identifier title state { name } } }
+  attachments(first: 50) { nodes { title subtitle url sourceType createdAt } }
+  comments(first: 100) { nodes {
+    id body createdAt parent { id }
+    user { name } botActor { name } externalUser { name }
+  } }
+} }`
+
 // activityQuery is the changes and comments on one issue. Each history
 // entry can hold several changes at once (a team move also changes the
 // state). Config picks which kinds the activity shows; this asks for all

@@ -69,6 +69,8 @@ type issueNode struct {
 	Team  struct {
 		ID  string `json:"id"`
 		Key string `json:"key"`
+		// Only promptQuery asks for it.
+		Name string `json:"name"`
 	} `json:"team"`
 	Project *struct {
 		Name string `json:"name"`
@@ -293,43 +295,48 @@ func decodePage(source model.Source, body []byte) (page, error) {
 
 	issues := make([]model.Issue, len(conn.Nodes))
 	for i, n := range conn.Nodes {
-		issue := model.Issue{
-			UUID:          n.ID,
-			Identifier:    n.Identifier,
-			Title:         n.Title,
-			URL:           n.URL,
-			Branch:        n.BranchName,
-			Team:          n.Team.Key,
-			Status:        n.State.Name,
-			StateType:     model.ParseStateType(n.State.Type),
-			StateColor:    colors.ParseHex(n.State.Color),
-			Priority:      priority(n.Priority),
-			Description:   n.Description,
-			SLABreachesAt: n.SLABreachesAt,
-			UpdatedAt:     n.UpdatedAt,
-			CreatedAt:     n.CreatedAt,
-			TeamID:        n.Team.ID,
-			StateID:       n.State.ID,
-		}
-		if n.Project != nil {
-			issue.Project = n.Project.Name
-		}
-		if c := n.Cycle; c != nil {
-			if c.Name != nil {
-				issue.Cycle = *c.Name
-			} else {
-				issue.Cycle = fmt.Sprintf("Cycle %d", uint32(c.Number))
-			}
-		}
-		if a := n.Assignee; a != nil {
-			issue.Assignee, issue.AssigneeID = a.DisplayName, a.ID
-		}
-		if m := n.ProjectMilestone; m != nil {
-			issue.Milestone = &model.Milestone{Name: m.Name, Order: m.SortOrder}
-		}
-		issues[i] = issue
+		issues[i] = n.toIssue()
 	}
 	return page{name: name, issues: issues, nextCursor: conn.PageInfo.next()}, nil
+}
+
+// toIssue is the node as ltui keeps an issue.
+func (n issueNode) toIssue() model.Issue {
+	issue := model.Issue{
+		UUID:          n.ID,
+		Identifier:    n.Identifier,
+		Title:         n.Title,
+		URL:           n.URL,
+		Branch:        n.BranchName,
+		Team:          n.Team.Key,
+		Status:        n.State.Name,
+		StateType:     model.ParseStateType(n.State.Type),
+		StateColor:    colors.ParseHex(n.State.Color),
+		Priority:      priority(n.Priority),
+		Description:   n.Description,
+		SLABreachesAt: n.SLABreachesAt,
+		UpdatedAt:     n.UpdatedAt,
+		CreatedAt:     n.CreatedAt,
+		TeamID:        n.Team.ID,
+		StateID:       n.State.ID,
+	}
+	if n.Project != nil {
+		issue.Project = n.Project.Name
+	}
+	if c := n.Cycle; c != nil {
+		if c.Name != nil {
+			issue.Cycle = *c.Name
+		} else {
+			issue.Cycle = fmt.Sprintf("Cycle %d", uint32(c.Number))
+		}
+	}
+	if a := n.Assignee; a != nil {
+		issue.Assignee, issue.AssigneeID = a.DisplayName, a.ID
+	}
+	if m := n.ProjectMilestone; m != nil {
+		issue.Milestone = &model.Milestone{Name: m.Name, Order: m.SortOrder}
+	}
+	return issue
 }
 
 // priority is Linear's 0-4 scale, which it sends as a float.
