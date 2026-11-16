@@ -3,9 +3,11 @@ package action
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/linear-tui/internal/prompt"
 )
 
 // Describe is a one-line summary of steps for the action menu.
@@ -106,9 +108,46 @@ var (
 	ErrUnclosedPlaceholder = errors.New("unclosed placeholder")
 )
 
+// TemplatePrefix starts a placeholder that names a template:
+// {{template.agent}}.
+const TemplatePrefix = "template."
+
+// TemplateRefs is the names of the templates command uses, in order, each
+// once.
+func TemplateRefs(command string) []string {
+	var names []string
+	for _, p := range placeholders(command) {
+		if name, ok := strings.CutPrefix(p, TemplatePrefix); ok && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// placeholders is the trimmed names between {{ and }} in command, up to
+// an unclosed one.
+func placeholders(command string) []string {
+	var out []string
+	rest := command
+	for {
+		start := strings.Index(rest, "{{")
+		if start < 0 {
+			return out
+		}
+		after := rest[start+2:]
+		end := strings.Index(after, "}}")
+		if end < 0 {
+			return out
+		}
+		out = append(out, strings.Trim(after[:end], " "))
+		rest = after[end+2:]
+	}
+}
+
 // Render returns template with each {{name}} replaced by the issue's
-// shell-quoted value.
-func Render(template string, issue model.Issue) (string, error) {
+// shell-quoted value, and each {{template.NAME}} by texts[NAME], also
+// shell-quoted.
+func Render(template string, issue model.Issue, texts map[string]string) (string, error) {
 	var b strings.Builder
 	rest := template
 	for {
@@ -124,6 +163,9 @@ func Render(template string, issue model.Issue) (string, error) {
 		}
 		name := strings.Trim(after[:end], " ")
 		value, ok := FieldValue(issue, name)
+		if t, isTemplate := strings.CutPrefix(name, TemplatePrefix); isTemplate {
+			value, ok = texts[t]
+		}
 		if !ok {
 			return "", fmt.Errorf("%w {{%s}}", ErrUnknownPlaceholder, name)
 		}
@@ -150,7 +192,8 @@ func FindBadPlaceholder(template string) (string, bool) {
 			return "{{", true
 		}
 		name := strings.Trim(after[:end], " ")
-		if !isField(name) {
+		t, isTemplate := strings.CutPrefix(name, TemplatePrefix)
+		if isTemplate && !prompt.ValidName(t) || !isTemplate && !isField(name) {
 			return name, true
 		}
 		rest = after[end+2:]
@@ -164,6 +207,17 @@ func isField(name string) bool {
 		}
 	}
 	return false
+}
+
+// TemplateEnv is LINEAR_TEMPLATE_<NAME>=text for each template text, NAME
+// upper-cased with - as _, sorted, to append to exec.Cmd.Env.
+func TemplateEnv(texts map[string]string) []string {
+	env := make([]string, 0, len(texts))
+	for name, text := range texts {
+		env = append(env, "LINEAR_TEMPLATE_"+strings.ToUpper(strings.ReplaceAll(name, "-", "_"))+"="+text)
+	}
+	slices.Sort(env)
+	return env
 }
 
 // IssueEnv is the LINEAR_ISSUE_* variables for issue, as KEY=value pairs

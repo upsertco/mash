@@ -20,7 +20,7 @@ var sample = model.Issue{
 }
 
 func TestRenderSubstitutesAndShellQuotes(t *testing.T) {
-	got, err := Render("git switch {{branch}} && echo {{ title }}", sample)
+	got, err := Render("git switch {{branch}} && echo {{ title }}", sample, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,17 +31,17 @@ func TestRenderSubstitutesAndShellQuotes(t *testing.T) {
 }
 
 func TestRenderPassesThroughPlainText(t *testing.T) {
-	got, err := Render("echo hi", sample)
+	got, err := Render("echo hi", sample, nil)
 	if err != nil || got != "echo hi" {
 		t.Errorf("got %q, %v", got, err)
 	}
 }
 
 func TestRenderRejectsBadPlaceholders(t *testing.T) {
-	if _, err := Render("{{nope}}", sample); !errors.Is(err, ErrUnknownPlaceholder) {
+	if _, err := Render("{{nope}}", sample, nil); !errors.Is(err, ErrUnknownPlaceholder) {
 		t.Errorf("unknown: got %v", err)
 	}
-	if _, err := Render("echo {{id", sample); !errors.Is(err, ErrUnclosedPlaceholder) {
+	if _, err := Render("echo {{id", sample, nil); !errors.Is(err, ErrUnclosedPlaceholder) {
 		t.Errorf("unclosed: got %v", err)
 	}
 }

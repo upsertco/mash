@@ -879,7 +879,7 @@ func applyRun(ctx context.Context, client Client, environ []string, r *run) outc
 	}
 	env := append(environ, action.IssueEnv(issue)...)
 	for _, template := range plan.Runs {
-		command, err := action.Render(template, issue)
+		command, err := action.Render(template, issue, nil)
 		if err != nil {
 			o.runFailed = "bad command template"
 			return o
@@ -956,7 +956,7 @@ func (m *Model) runCommands(a action.Action) {
 		if s.Kind != action.StepRun {
 			continue
 		}
-		command, err := action.Render(s.Value, issue)
+		command, err := action.Render(s.Value, issue, nil)
 		if err != nil {
 			// Templates are checked when config loads, so this is a bug.
 			m.setStatus(statusErr, a.Slug+": bad command template")
