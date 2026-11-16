@@ -19,6 +19,7 @@ import (
 	"github.com/delianides/linear-tui/internal/linear"
 	"github.com/delianides/linear-tui/internal/model"
 	"github.com/delianides/linear-tui/internal/picker"
+	"github.com/delianides/linear-tui/internal/prompt"
 	"github.com/delianides/linear-tui/internal/resolve"
 )
 
@@ -840,9 +841,9 @@ func (m *Model) apply() {
 	} else {
 		m.setStatus(statusInfo, fmt.Sprintf("running %s…", r.action.Slug))
 	}
-	ctx, client, environ := m.ctx, m.client, slices.Clone(m.environ)
+	ctx, client, templates, environ := m.ctx, m.client, m.cfg.Templates, slices.Clone(m.environ)
 	m.spawn(func() tea.Msg {
-		return actionAppliedMsg{run: r, outcome: applyRun(ctx, client, environ, r)}
+		return actionAppliedMsg{run: r, outcome: applyRun(ctx, client, templates, environ, r)}
 	})
 	m.applying = true
 }
@@ -850,7 +851,7 @@ func (m *Model) apply() {
 // applyRun is the update (when there's anything to change), then the
 // commands in order, stopping at the first failure. Runs in the
 // background and touches only the run.
-func applyRun(ctx context.Context, client Client, environ []string, r *run) outcome {
+func applyRun(ctx context.Context, client Client, templates *prompt.Set, environ []string, r *run) outcome {
 	var o outcome
 	plan := r.plan
 	issue := r.issue
@@ -877,18 +878,8 @@ func applyRun(ctx context.Context, client Client, environ []string, r *run) outc
 	if len(plan.Runs) == 0 {
 		return o
 	}
-	env := append(environ, action.IssueEnv(issue)...)
-	for _, template := range plan.Runs {
-		command, err := action.Render(template, issue, nil)
-		if err != nil {
-			o.runFailed = "bad command template"
-			return o
-		}
-		if why := runShell(ctx, command, env); why != "" {
-			o.runFailed = why
-			return o
-		}
-	}
+	// The commands, and any templates, see the issue as it is now.
+	o.runFailed = runCommandsWith(ctx, client, templates, issue, environ, plan.Runs)
 	return o
 }
 
@@ -953,25 +944,16 @@ func (m *Model) runCommands(a action.Action) {
 	}
 	var commands []string
 	for _, s := range a.AllSteps() {
-		if s.Kind != action.StepRun {
-			continue
+		if s.Kind == action.StepRun {
+			commands = append(commands, s.Value)
 		}
-		command, err := action.Render(s.Value, issue, nil)
-		if err != nil {
-			// Templates are checked when config loads, so this is a bug.
-			m.setStatus(statusErr, a.Slug+": bad command template")
-			return
-		}
-		commands = append(commands, command)
 	}
-	env := append(slices.Clone(m.environ), action.IssueEnv(issue)...)
 	m.setStatus(statusInfo, fmt.Sprintf("running %s…", a.Slug))
-	ctx, name := m.ctx, a.Slug
+	ctx, client, templates, environ, name := m.ctx, m.client, m.cfg.Templates, slices.Clone(m.environ), a.Slug
 	m.spawn(func() tea.Msg {
-		for _, command := range commands {
-			if why := runShell(ctx, command, env); why != "" {
-				return actionDoneMsg{name: name, message: why}
-			}
+		// Rendering may fetch the issue for a template, so it happens here.
+		if why := runCommandsWith(ctx, client, templates, issue, environ, commands); why != "" {
+			return actionDoneMsg{name: name, message: why}
 		}
 		return actionDoneMsg{name: name, ok: true}
 	})

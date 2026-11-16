@@ -83,6 +83,9 @@ type fakeClient struct {
 	search    map[string][]model.IssueRef
 	reacts    []string
 	downloads map[string][]byte
+	// Template data by issue uuid.
+	prompts   map[string]model.Prompt
+	promptErr error
 }
 
 func (f *fakeClient) record(call string) {
@@ -185,6 +188,14 @@ func (f *fakeClient) MarkDuplicate(_ context.Context, issueID, originalID string
 	f.record("MarkDuplicate")
 	f.duplicates = append(f.duplicates, issueID+" "+originalID)
 	return f.duplicateErr
+}
+
+func (f *fakeClient) Prompt(_ context.Context, id string) (model.Prompt, error) {
+	f.record("Prompt " + id)
+	if f.promptErr != nil {
+		return model.Prompt{}, f.promptErr
+	}
+	return f.prompts[id], nil
 }
 
 func (f *fakeClient) Download(_ context.Context, url string, _ int64) ([]byte, error) {

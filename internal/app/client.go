@@ -26,6 +26,8 @@ type Client interface {
 	Move(ctx context.Context, issueID, stateID string) error
 	MarkDuplicate(ctx context.Context, issueID, originalID string) error
 	Download(ctx context.Context, url string, limit int64) ([]byte, error)
+	// Prompt is what a template needs from the issue, fetched now.
+	Prompt(ctx context.Context, issueID string) (model.Prompt, error)
 }
 
 var _ Client = (*linear.Client)(nil)
