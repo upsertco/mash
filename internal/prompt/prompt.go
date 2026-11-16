@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"text/template"
+	"text/template/parse"
 
 	"github.com/delianides/linear-tui/internal/model"
 )
@@ -67,10 +68,11 @@ func Load(configDir string, entries []Entry) (*Set, error) {
 	if configDir != "" {
 		templatesDir = filepath.Join(configDir, "templates")
 	}
-	root := template.New("").Funcs(funcs(templatesDir)).Option("missingkey=error")
-	if _, err := root.Parse(builtin); err != nil {
+	builtins, err := template.New("").Funcs(funcs(templatesDir)).Parse(builtin)
+	if err != nil {
 		return nil, fmt.Errorf("built-in templates: %w", err)
 	}
+	root := template.New("").Funcs(funcs(templatesDir)).Option("missingkey=error")
 
 	sources, err := dirSources(templatesDir)
 	if err != nil {
@@ -96,7 +98,12 @@ func Load(configDir string, entries []Entry) (*Set, error) {
 		sources = append(sources, source{name: e.Name, label: label, text: text})
 	}
 
+	// User templates go in first, and the built-in fills only the names
+	// they leave: text/template won't let an empty tree replace a template
+	// that already exists, and {{define "agent.labels"}}{{end}} is how you
+	// blank a layer.
 	definedBy := map[string]string{} // template name → label of the source defining it
+	var bodiless []string            // sources that are only {{define}}s
 	for _, src := range sources {
 		t, err := template.New(src.name).Funcs(funcs(templatesDir)).Parse(src.text)
 		if err != nil {
@@ -115,13 +122,31 @@ func Load(configDir string, entries []Entry) (*Set, error) {
 			definedBy[n] = src.label
 		}
 		for _, d := range t.Templates() {
+			if d.Tree == nil {
+				continue
+			}
+			// A file of only {{define}}s has an empty body of its own,
+			// which shouldn't blank a built-in of the same name (agent.md
+			// holding layers).
+			if d.Name() == src.name && parse.IsEmptyTree(d.Tree.Root) {
+				bodiless = append(bodiless, src.name)
+				continue
+			}
 			if _, err := root.AddParseTree(d.Name(), d.Tree); err != nil {
 				return nil, fmt.Errorf("%s: %w", src.label, err)
 			}
 		}
-		if root.Lookup(src.name) == nil {
-			// Only {{define}}s: the file's own template is empty.
-			if _, err := root.New(src.name).Parse(""); err != nil {
+	}
+	for _, b := range builtins.Templates() {
+		if b.Name() != "" && b.Tree != nil && root.Lookup(b.Name()) == nil {
+			if _, err := root.AddParseTree(b.Name(), b.Tree); err != nil {
+				return nil, fmt.Errorf("built-in templates: %w", err)
+			}
+		}
+	}
+	for _, name := range bodiless {
+		if root.Lookup(name) == nil {
+			if _, err := root.New(name).Parse(""); err != nil {
 				return nil, err
 			}
 		}

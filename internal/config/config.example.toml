@@ -153,9 +153,11 @@
 #     .attachments  each .title .subtitle .url .source .created
 #     .threads      each .id .inline and .comments, each .id .author
 #                   .created .body .inline (oldest first)
-# Two functions: {{file "rules.md"}} is a file's contents, read each time
-# (relative to the templates folder), and {{attr .title}} escapes text for
-# an XML attribute. A misspelled key fails the action instead of sending
+# Two functions: {{file "parts/rules.md"}} is a file's contents, read each
+# time (relative to the templates folder), and {{attr .title}} escapes
+# text for an XML attribute. Keep such files in a subfolder like parts/:
+# every .md directly in templates/ is a template, so text in it with {{
+# would stop ltui from starting. A misspelled key fails the action instead of sending
 # a half-filled prompt.
 #
 # Templates can use each other: {{template "other" .}}, or a

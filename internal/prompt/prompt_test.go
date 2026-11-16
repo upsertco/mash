@@ -183,6 +183,19 @@ func TestParseErrorNamesTheSource(t *testing.T) {
 	}
 }
 
+// Fragments for {{file}} go in a subfolder, so markdown with "{{" in it
+// can't stop ltui from starting.
+func TestFragmentsInASubfolderAreNotTemplates(t *testing.T) {
+	dir := configDir(t, map[string]string{"templates/parts/rules.md": "use {{ handlebars }}"})
+	s := mustLoad(t, dir, Entry{Name: "r", Text: `{{file "parts/rules.md"}}`})
+	if s.Has("rules") {
+		t.Fatal("a fragment became a template")
+	}
+	if got := mustRender(t, s, "r", sample); got != "use {{ handlebars }}" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestOtherFilesInTheTemplatesDirAreNotTemplates(t *testing.T) {
 	dir := configDir(t, map[string]string{"templates/rules.txt": "{{ not a template"})
 	s := mustLoad(t, dir)

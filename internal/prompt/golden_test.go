@@ -83,6 +83,24 @@ func TestAgentLayerCanBeReplaced(t *testing.T) {
 	}
 }
 
+func TestAnEmptyDefineBlanksABuiltinLayer(t *testing.T) {
+	p := model.Prompt{Issue: model.Issue{Identifier: "EE-1"}, Labels: []model.PromptLabel{{Name: "Bug"}}}
+	dir := configDir(t, map[string]string{"templates/tweaks.md": `{{define "agent.labels"}}{{end}}`})
+	got := mustRender(t, mustLoad(t, dir), "agent", p)
+	if strings.Contains(got, "<label>") || !strings.HasPrefix(got, "Work on Linear issue EE-1:") {
+		t.Fatalf("got:\n%s", got)
+	}
+}
+
+func TestADefinesOnlyAgentFileKeepsTheBuiltinBody(t *testing.T) {
+	p := model.Prompt{Issue: model.Issue{Identifier: "EE-1"}, Labels: []model.PromptLabel{{Name: "Bug"}}}
+	dir := configDir(t, map[string]string{"templates/agent.md": `{{define "agent.labels"}}{{end}}`})
+	got := mustRender(t, mustLoad(t, dir), "agent", p)
+	if strings.Contains(got, "<label>") || !strings.HasPrefix(got, "Work on Linear issue EE-1:") {
+		t.Fatalf("got:\n%s", got)
+	}
+}
+
 // lineDiff shows the first line where want and got differ, with context.
 func lineDiff(want, got string) string {
 	w, g := strings.Split(want, "\n"), strings.Split(got, "\n")
