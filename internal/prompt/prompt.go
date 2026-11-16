@@ -1,0 +1,220 @@
+// Package prompt renders an issue through named text/template templates:
+// the built-in "agent", which rebuilds Linear's "copy context for agent"
+// text, plus the user's, from templates/*.md beside the config and from
+// [[templates]] in it.
+//
+// Every template goes into one set, so any of them can {{template "x" .}}
+// another, or a {{define}} block from another file. The built-in is split
+// into layers (agent.issue, agent.labels, agent.relations,
+// agent.sub_issues, agent.attachments, agent.thread, agent.comment); a
+// user template that defines one replaces it everywhere it's used.
+package prompt
+
+import (
+	_ "embed"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"text/template"
+
+	"github.com/delianides/linear-tui/internal/model"
+)
+
+//go:embed builtin.tmpl
+var builtin string
+
+// Entry is a [[templates]] entry: exactly one of Text (the template) or
+// File (a path to it, relative to the config directory).
+type Entry struct {
+	Name string
+	Text string
+	File string
+}
+
+// Set is every template, ready to render.
+type Set struct {
+	root *template.Template
+}
+
+// ValidName says whether name can name a template: lowercase letters,
+// digits, dashes and underscores.
+func ValidName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, c := range []byte(name) {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// source is one user template before it joins the set: label says where
+// it came from, for messages.
+type source struct {
+	name, label, text string
+}
+
+// Load reads the built-in template, then configDir/templates/*.md, then
+// entries. configDir "" reads no directory (a config not loaded from a
+// file).
+func Load(configDir string, entries []Entry) (*Set, error) {
+	templatesDir := ""
+	if configDir != "" {
+		templatesDir = filepath.Join(configDir, "templates")
+	}
+	root := template.New("").Funcs(funcs(templatesDir)).Option("missingkey=error")
+	if _, err := root.Parse(builtin); err != nil {
+		return nil, fmt.Errorf("built-in templates: %w", err)
+	}
+
+	sources, err := dirSources(templatesDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		label := fmt.Sprintf("[[templates]] %q", e.Name)
+		if !ValidName(e.Name) {
+			return nil, fmt.Errorf("%s: use lowercase letters, digits, dashes and underscores in a template name", label)
+		}
+		if (e.Text == "") == (e.File == "") {
+			return nil, fmt.Errorf("%s needs exactly one of text or file", label)
+		}
+		text := e.Text
+		if e.File != "" {
+			path := resolve(e.File, configDir)
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", label, err)
+			}
+			text = string(b)
+		}
+		sources = append(sources, source{name: e.Name, label: label, text: text})
+	}
+
+	definedBy := map[string]string{} // template name → label of the source defining it
+	for _, src := range sources {
+		t, err := template.New(src.name).Funcs(funcs(templatesDir)).Parse(src.text)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", src.label, err)
+		}
+		names := []string{src.name}
+		for _, d := range t.Templates() {
+			if d.Name() != src.name {
+				names = append(names, d.Name())
+			}
+		}
+		for _, n := range names {
+			if prev, ok := definedBy[n]; ok {
+				return nil, fmt.Errorf("template %q is defined in both %s and %s", n, prev, src.label)
+			}
+			definedBy[n] = src.label
+		}
+		for _, d := range t.Templates() {
+			if _, err := root.AddParseTree(d.Name(), d.Tree); err != nil {
+				return nil, fmt.Errorf("%s: %w", src.label, err)
+			}
+		}
+		if root.Lookup(src.name) == nil {
+			// Only {{define}}s: the file's own template is empty.
+			if _, err := root.New(src.name).Parse(""); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return &Set{root: root}, nil
+}
+
+// dirSources is each *.md file in dir, named after the file. A missing
+// directory has none.
+func dirSources(dir string) ([]source, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	files, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []source
+	for _, f := range files {
+		if f.IsDir() || filepath.Ext(f.Name()) != ".md" {
+			continue
+		}
+		path := filepath.Join(dir, f.Name())
+		name := strings.TrimSuffix(f.Name(), ".md")
+		if !ValidName(name) {
+			return nil, fmt.Errorf("%s: name template files with lowercase letters, digits, dashes and underscores", path)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, source{name: name, label: path, text: string(b)})
+	}
+	return out, nil
+}
+
+// Has says whether name is a template an action can use: a file, an
+// entry or the built-in, not a layer.
+func (s *Set) Has(name string) bool {
+	return ValidName(name) && s.root.Lookup(name) != nil
+}
+
+// Names is every template an action can use, sorted.
+func (s *Set) Names() []string {
+	var names []string
+	for _, t := range s.root.Templates() {
+		if ValidName(t.Name()) {
+			names = append(names, t.Name())
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// Render runs the template name on the issue.
+func (s *Set) Render(name string, p model.Prompt) (string, error) {
+	var b strings.Builder
+	if err := s.root.ExecuteTemplate(&b, name, Data(p)); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+var attrEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+
+func funcs(templatesDir string) template.FuncMap {
+	return template.FuncMap{
+		// file is a file's contents, read now. Relative paths are from the
+		// templates directory.
+		"file": func(path string) (string, error) {
+			b, err := os.ReadFile(resolve(path, templatesDir))
+			if err != nil {
+				return "", err
+			}
+			return string(b), nil
+		},
+		// attr escapes s for an XML attribute value.
+		"attr": attrEscaper.Replace,
+	}
+}
+
+// resolve expands a leading ~ and makes a relative path relative to dir.
+func resolve(path, dir string) string {
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, path[1:])
+		}
+	}
+	if filepath.IsAbs(path) || dir == "" {
+		return path
+	}
+	return filepath.Join(dir, path)
+}
