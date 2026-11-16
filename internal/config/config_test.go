@@ -448,10 +448,10 @@ func TestSampleExamplesParse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, src)
 	}
-	if got, want := slugs(cfg.Actions), []string{"misrouted", "blocked", "triage", "worktree", "open", "copy-id", "copy-url"}; !slices.Equal(got, want) {
+	if got, want := slugs(cfg.Actions), []string{"misrouted", "blocked", "triage", "worktree", "copy-prompt", "send-prompt", "open", "copy-id", "copy-url"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v\n%s", got, want, src)
 	}
-	if len(cfg.File.Tabs) != 2 || len(cfg.File.Columns) != 1 || len(cfg.File.Sort) != 1 || len(cfg.Bindings) != 8 {
+	if len(cfg.File.Tabs) != 2 || len(cfg.File.Columns) != 1 || len(cfg.File.Sort) != 1 || len(cfg.Bindings) != 8 || !cfg.Templates.Has("short") {
 		t.Errorf("examples didn't all switch on:\n%s", src)
 	}
 }

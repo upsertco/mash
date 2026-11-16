@@ -12,6 +12,9 @@
 #     git switch {{branch}}        not        git switch "{{branch}}"
 # The same values are exported as LINEAR_ISSUE_ID, LINEAR_ISSUE_BRANCH, ...
 # which is handier inside a nested command string.
+# {{template.NAME}} is a whole prompt built from the issue by a template
+# (see [[templates]] below), also shell-quoted, and also exported as
+# LINEAR_TEMPLATE_NAME.
 #
 # ltui waits for the command's output to close before reporting ✓/✗.
 # If you start something long-running with `&`, redirect its output
@@ -109,6 +112,58 @@
 # [[actions]]
 # slug = "worktree"
 # command = "cmux workspace create --name {{id}} --cwd ~/Code/canary --focus true --command \"wt switch --create $LINEAR_ISSUE_BRANCH -x claude\""
+
+# Templates turn the issue into a prompt, for an action to copy or send
+# with {{template.NAME}}. They're Go text/template
+# (https://pkg.go.dev/text/template). The built-in "agent" rebuilds
+# Linear's "copy context for agent": the issue, its labels, relations,
+# sub-issues, attachments and comment threads, in tags like
+# <issue>, <comment-thread> and <comment>.
+#
+# Copy the prompt, or type it into a Claude session in another Rex block:
+# [[actions]]
+# slug = "copy-prompt"
+# command = "printf %s {{template.agent}} | pbcopy"
+#
+# [[actions]]
+# slug = "send-prompt"
+# command = "rex send -b BLOCK {{template.agent}}"
+#
+# Your own templates: every templates/NAME.md beside this file, or
+# [[templates]] here with text (the template) or file (a path to it,
+# relative to this file's folder). They're read when ltui starts.
+# [[templates]]
+# name = "short"
+# text = "Work on {{.id}}: {{.title}}\n\n{{.description}}{{range .threads}}{{range .comments}}\n\n{{.author}}: {{.body}}{{end}}{{end}}"
+#
+# A longer one is easier as a file: templates/short.md holding
+#     Work on {{.id}}: {{.title}}
+#
+#     {{.description}}
+#     {{range .threads}}{{range .comments}}
+#     {{.author}}: {{.body}}
+#     {{end}}{{end}}
+#
+# What a template sees: .id .uuid .title .url .branch .team (key)
+# .team_name .project .status .description, and these lists:
+#     .labels       each .name .group ("" when not in a group)
+#     .relations    each .type (related blocks blocked-by duplicate-of
+#                   duplicated-by) and .issues, each .id .title .status
+#     .sub_issues   each .id .title .status
+#     .attachments  each .title .subtitle .url .source .created
+#     .threads      each .id .inline and .comments, each .id .author
+#                   .created .body .inline (oldest first)
+# Two functions: {{file "rules.md"}} is a file's contents, read each time
+# (relative to the templates folder), and {{attr .title}} escapes text for
+# an XML attribute. A misspelled key fails the action instead of sending
+# a half-filled prompt.
+#
+# Templates can use each other: {{template "other" .}}, or a
+# {{define "part"}}...{{end}} block from any template file. The built-in
+# is made of layers you can replace one at a time by defining them in a
+# template file: agent.issue, agent.labels, agent.relations,
+# agent.sub_issues, agent.attachments, agent.thread, agent.comment.
+# A file named agent.md replaces the whole built-in.
 
 # Keys that run an action (by slug) straight from the list, without the
 # menu. Defaults: a = assign, S = status, T = team, c = comment,

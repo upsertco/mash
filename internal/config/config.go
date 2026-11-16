@@ -18,6 +18,7 @@ import (
 	"github.com/delianides/linear-tui/internal/emoji"
 	"github.com/delianides/linear-tui/internal/keys"
 	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/linear-tui/internal/prompt"
 )
 
 // Sample is a commented example config, printed by `ltui --print-config`.
@@ -66,6 +67,9 @@ type File struct {
 	// Which changes the preview's activity shows, such as "status" or
 	// "labels". Comments always show. [] shows only comments.
 	Activity []model.Event `toml:"activity"`
+	// Templates beside the ones in templates/*.md, for actions to use as
+	// {{template.NAME}}.
+	Templates []TemplateEntry `toml:"templates"`
 
 	// Where your bookmarks are kept: "bookmarks" beside the config file.
 	// Not a setting; Load fills it in. "" (a config that wasn't loaded from
@@ -126,8 +130,19 @@ type ActionEntry struct {
 	LegacyKey  *string `toml:"key"`
 }
 
+// TemplateEntry is a [[templates]] entry: a name and exactly one of text
+// (the template) or file (a path to it, relative to the config's
+// directory).
+type TemplateEntry struct {
+	Name string `toml:"name"`
+	Text string `toml:"text"`
+	File string `toml:"file"`
+}
+
 type Config struct {
 	File File
+	// The built-in templates, templates/*.md and File.Templates, loaded.
+	Templates *prompt.Set
 	// Built-in and user actions merged; user actions first.
 	Actions []action.Action
 	// The global keybindings: the defaults with File.Unbind and
@@ -211,17 +226,24 @@ func load(path string) (Config, error) {
 			return Config{}, fmt.Errorf("found %s, but ltui now reads TOML from %s; "+
 				"convert it (`ltui --print-config` prints a commented sample in the new format)", zon, path)
 		}
-		return Parse("", path)
+		return parse("", path, filepath.Dir(path))
 	}
 	if err != nil {
 		return Config{}, err
 	}
-	return Parse(string(src), path)
+	return parse(string(src), path, filepath.Dir(path))
 }
 
 // Parse parses and validates config source. path is only used in messages.
 // Errors are written for the user, naming fields as TOML spells them.
+// Templates come from the source only: no templates directory is read.
 func Parse(src, path string) (Config, error) {
+	return parse(src, path, "")
+}
+
+// parse is Parse, reading templates/*.md and relative template files from
+// configDir ("" for none).
+func parse(src, path, configDir string) (Config, error) {
 	file := DefaultFile()
 	md, err := toml.Decode(src, &file)
 	if err != nil {
@@ -234,10 +256,10 @@ func Parse(src, path string) (Config, error) {
 		}
 		return Config{}, unknownKey(k, src, path)
 	}
-	return validate(file)
+	return validate(file, configDir)
 }
 
-func validate(file File) (Config, error) {
+func validate(file File, configDir string) (Config, error) {
 	var mine []action.Action
 	for i, a := range file.Actions {
 		act, err := checkAction(a)
@@ -305,6 +327,20 @@ func validate(file File) (Config, error) {
 		return Config{}, fmt.Errorf("refresh_seconds: use 0 (off) or at least %d, got %d", MinRefreshSeconds, file.RefreshSeconds)
 	}
 
+	entries := make([]prompt.Entry, len(file.Templates))
+	for i, t := range file.Templates {
+		entries[i] = prompt.Entry{Name: t.Name, Text: t.Text, File: t.File}
+	}
+	templates, err := prompt.Load(configDir, entries)
+	if err != nil {
+		return Config{}, err
+	}
+	for _, a := range mine {
+		if err := checkTemplateNames(a, templates); err != nil {
+			return Config{}, err
+		}
+	}
+
 	// Merge: user actions, then defaults that aren't disabled or replaced
 	// by a user action with the same slug.
 	actions := mine
@@ -315,7 +351,7 @@ func validate(file File) (Config, error) {
 		}
 	}
 
-	actions, err := expandActions(actions, file.DisableDefaults)
+	actions, err = expandActions(actions, file.DisableDefaults)
 	if err != nil {
 		return Config{}, err
 	}
@@ -324,7 +360,23 @@ func validate(file File) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	return Config{File: file, Actions: actions, Bindings: bindings, Reactions: reactions}, nil
+	return Config{File: file, Templates: templates, Actions: actions, Bindings: bindings, Reactions: reactions}, nil
+}
+
+// checkTemplateNames says which {{template.NAME}} in the action's commands
+// names no template.
+func checkTemplateNames(a action.Action, templates *prompt.Set) error {
+	for _, s := range a.AllSteps() {
+		if s.Kind != action.StepRun {
+			continue
+		}
+		for _, name := range action.TemplateRefs(s.Value) {
+			if !templates.Has(name) {
+				return fmt.Errorf("action %q: no template %q; there's %s", a.Slug, name, strings.Join(templates.Names(), ", "))
+			}
+		}
+	}
+	return nil
 }
 
 func columnNames() string {
