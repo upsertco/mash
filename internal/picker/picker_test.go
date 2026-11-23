@@ -3,7 +3,7 @@ package picker
 import (
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 var sample = model.TeamChoices{

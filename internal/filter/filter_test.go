@@ -3,7 +3,7 @@ package filter
 import (
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 func TestMatches(t *testing.T) {

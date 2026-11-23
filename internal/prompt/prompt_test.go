@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 var sample = model.Prompt{Issue: model.Issue{Identifier: "PMS-1", Title: "A"}}
@@ -184,7 +184,7 @@ func TestParseErrorNamesTheSource(t *testing.T) {
 }
 
 // Fragments for {{file}} go in a subfolder, so markdown with "{{" in it
-// can't stop ltui from starting.
+// can't stop mash from starting.
 func TestFragmentsInASubfolderAreNotTemplates(t *testing.T) {
 	dir := configDir(t, map[string]string{"templates/parts/rules.md": "use {{ handlebars }}"})
 	s := mustLoad(t, dir, Entry{Name: "r", Text: `{{file "parts/rules.md"}}`})

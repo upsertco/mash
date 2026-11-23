@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 func TestIssueRef(t *testing.T) {

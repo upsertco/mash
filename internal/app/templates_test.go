@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 // templateRun loads issue 7 with cfg's extra TOML and the given template

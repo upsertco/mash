@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/delianides/linear-tui/internal/model"
-	"github.com/delianides/linear-tui/internal/prompt"
+	"github.com/delianides/mash/internal/model"
+	"github.com/delianides/mash/internal/prompt"
 )
 
 // Describe is a one-line summary of steps for the action menu.

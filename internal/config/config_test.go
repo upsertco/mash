@@ -11,9 +11,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/linear-tui/internal/action"
-	"github.com/delianides/linear-tui/internal/emoji"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/action"
+	"github.com/delianides/mash/internal/emoji"
+	"github.com/delianides/mash/internal/model"
 )
 
 func parseOK(t *testing.T, src string) Config {
@@ -299,7 +299,7 @@ func TestBadKeybindingsAreCaught(t *testing.T) {
 		return "[[keybindings]]\nkey = \"" + key + "\"\naction = \"" + act + "\"\n"
 	}
 	expectErr(t, defs+kb("t", "tirage"), `keybinding "t": no action "tirage"`)
-	expectErr(t, defs+kb("j", "triage"), `keybinding "j": j is one of ltui's own keys`)
+	expectErr(t, defs+kb("j", "triage"), `keybinding "j": j is one of mash's own keys`)
 	expectErr(t, defs+kb("ctrl+", "triage"), `keybinding "ctrl+": not a key`)
 	expectErr(t, defs+kb("t", "triage")+kb("t", "triage"), `two keybindings for "t"`)
 	expectErr(t, "unbind = [\"x\"]\n", `unbind: "x" has no default binding`)
@@ -507,19 +507,19 @@ func TestLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = Load(filepath.Join(other, "config.toml"))
-	if err == nil || !strings.Contains(err.Error(), "config.zon") || !strings.Contains(err.Error(), "ltui --print-config") {
+	if err == nil || !strings.Contains(err.Error(), "config.zon") || !strings.Contains(err.Error(), "mash --print-config") {
 		t.Errorf("zon: got %v", err)
 	}
 }
 
 func TestDefaultPath(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/xdg")
-	if p, err := DefaultPath(); err != nil || p != "/xdg/linear-tui/config.toml" {
+	if p, err := DefaultPath(); err != nil || p != "/xdg/mash/config.toml" {
 		t.Errorf("xdg: %q, %v", p, err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", "/home/ada")
-	if p, err := DefaultPath(); err != nil || p != "/home/ada/.config/linear-tui/config.toml" {
+	if p, err := DefaultPath(); err != nil || p != "/home/ada/.config/mash/config.toml" {
 		t.Errorf("home: %q, %v", p, err)
 	}
 	t.Setenv("HOME", "")

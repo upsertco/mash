@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/delianides/linear-tui/internal/bookmarks"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/bookmarks"
+	"github.com/delianides/mash/internal/model"
 )
 
 const (
@@ -524,7 +524,7 @@ func (c *Client) Teams(ctx context.Context) ([]model.Team, error) {
 		return nil, err
 	}
 	if data.Teams.PageInfo.HasNextPage {
-		return nil, apiError("more than 250 teams; ltui can't list them all")
+		return nil, apiError("more than 250 teams; mash can't list them all")
 	}
 	out := make([]model.Team, len(data.Teams.Nodes))
 	for i, n := range data.Teams.Nodes {

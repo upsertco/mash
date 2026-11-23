@@ -13,8 +13,8 @@ import (
 	"strings"
 )
 
-// Header starts the file ltui writes.
-const Header = "# ltui bookmarks: one issue id per line (b toggles one in ltui).\n"
+// Header starts the file mash writes.
+const Header = "# mash bookmarks: one issue id per line (b toggles one in mash).\n"
 
 // Parse reads the file's text: identifiers upper-cased, in order, each
 // once.

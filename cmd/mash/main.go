@@ -1,4 +1,4 @@
-// Command ltui is a terminal launchpad for your Linear issues.
+// Command mash is a terminal launchpad for your Linear issues.
 package main
 
 import (
@@ -10,18 +10,18 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/linear-tui/internal/app"
-	"github.com/delianides/linear-tui/internal/config"
-	"github.com/delianides/linear-tui/internal/images"
-	"github.com/delianides/linear-tui/internal/linear"
-	"github.com/delianides/linear-tui/internal/tabs"
+	"github.com/delianides/mash/internal/app"
+	"github.com/delianides/mash/internal/config"
+	"github.com/delianides/mash/internal/images"
+	"github.com/delianides/mash/internal/linear"
+	"github.com/delianides/mash/internal/tabs"
 )
 
-const usage = `ltui - a terminal launchpad for your Linear issues
+const usage = `mash - a terminal launchpad for your Linear issues
 
-Usage: ltui [option] [ISSUE]
-       ltui show ISSUE [-t TEMPLATE]
-       ltui list LIST  [-t TEMPLATE]
+Usage: mash [option] [ISSUE]
+       mash show ISSUE [-t TEMPLATE]
+       mash list LIST  [-t TEMPLATE]
 
   (no option)      open the TUI
   ISSUE            open the TUI on one issue, full screen: PMS-123 or its
@@ -42,7 +42,7 @@ Usage: ltui [option] [ISSUE]
 show and list only read from Linear; they print nothing but the result.
 
 Needs LINEAR_API_KEY (a personal API key from Linear settings).
-Config: $XDG_CONFIG_HOME/linear-tui/config.toml or ~/.config/linear-tui/config.toml
+Config: $XDG_CONFIG_HOME/mash/config.toml or ~/.config/mash/config.toml
 `
 
 func main() {
@@ -80,10 +80,10 @@ func parseArgs(argv []string) (args, string) {
 		default:
 			id, ok := linear.IssueRef(arg)
 			if !ok {
-				return a, fmt.Sprintf("ltui: %s isn't an option or an issue (like PMS-123)\n\n%s", arg, usage)
+				return a, fmt.Sprintf("mash: %s isn't an option or an issue (like PMS-123)\n\n%s", arg, usage)
 			}
 			if a.openIssue != "" {
-				return a, "ltui: give one issue at a time\n"
+				return a, "mash: give one issue at a time\n"
 			}
 			a.openIssue = id
 		}
@@ -103,17 +103,17 @@ func parseRead(command string, rest []string) (args, string) {
 			return args{help: true}, ""
 		case arg == "-t" || arg == "--template":
 			if i+1 >= len(rest) || rest[i+1] == "" {
-				return a, fmt.Sprintf("ltui: %s needs a template name\n", arg)
+				return a, fmt.Sprintf("mash: %s needs a template name\n", arg)
 			}
 			i++
 			a.template = rest[i]
 		case strings.HasPrefix(arg, "--template="):
 			a.template = strings.TrimPrefix(arg, "--template=")
 			if a.template == "" {
-				return a, "ltui: --template needs a template name\n"
+				return a, "mash: --template needs a template name\n"
 			}
 		case strings.HasPrefix(arg, "-") && len(arg) > 1:
-			return a, fmt.Sprintf("ltui: %s doesn't take %s\n", command, arg)
+			return a, fmt.Sprintf("mash: %s doesn't take %s\n", command, arg)
 		default:
 			targets = append(targets, arg)
 		}
@@ -121,22 +121,22 @@ func parseRead(command string, rest []string) (args, string) {
 	if command == "show" {
 		switch {
 		case len(targets) == 0:
-			return a, "ltui: show needs an issue (like PMS-123)\n"
+			return a, "mash: show needs an issue (like PMS-123)\n"
 		case len(targets) > 1:
-			return a, "ltui: show takes one issue\n"
+			return a, "mash: show takes one issue\n"
 		}
 		id, ok := linear.IssueRef(targets[0])
 		if !ok {
-			return a, fmt.Sprintf("ltui: %s isn't an issue (like PMS-123)\n", targets[0])
+			return a, fmt.Sprintf("mash: %s isn't an issue (like PMS-123)\n", targets[0])
 		}
 		a.target = id
 		return a, ""
 	}
 	switch {
 	case len(targets) == 0:
-		return a, "ltui: list needs a tab, view or project (or me)\n"
+		return a, "mash: list needs a tab, view or project (or me)\n"
 	case len(targets) > 1:
-		return a, "ltui: list takes one tab, view or project\n"
+		return a, "mash: list takes one tab, view or project\n"
 	}
 	a.target = targets[0]
 	return a, ""
@@ -159,7 +159,7 @@ func run(argv []string, stdout, stderr io.Writer, getenv func(string) string, tu
 
 	apiKey := getenv("LINEAR_API_KEY")
 	if apiKey == "" {
-		fmt.Fprint(stderr, `ltui: LINEAR_API_KEY is not set.
+		fmt.Fprint(stderr, `mash: LINEAR_API_KEY is not set.
 Create a personal API key in Linear (Settings > Account > Security & access)
 and export it, e.g. `+"`export LINEAR_API_KEY=lin_api_...`"+`.
 `)
@@ -168,12 +168,12 @@ and export it, e.g. `+"`export LINEAR_API_KEY=lin_api_...`"+`.
 
 	path, err := config.DefaultPath()
 	if err != nil {
-		fmt.Fprintln(stderr, "ltui: can't find a config directory (HOME is not set)")
+		fmt.Fprintln(stderr, "mash: can't find a config directory (HOME is not set)")
 		return 1
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
-		fmt.Fprintf(stderr, "ltui: config error in %s\n%s\n", path, err)
+		fmt.Fprintf(stderr, "mash: config error in %s\n%s\n", path, err)
 		return 1
 	}
 
@@ -186,13 +186,13 @@ and export it, e.g. `+"`export LINEAR_API_KEY=lin_api_...`"+`.
 	}
 	if a.list {
 		if a.openIssue != "" {
-			fmt.Fprintln(stderr, "ltui: --list shows tabs; leave out the issue")
+			fmt.Fprintln(stderr, "mash: --list shows tabs; leave out the issue")
 			return 2
 		}
 		return listTabs(context.Background(), client, cfg, stdout, stderr)
 	}
 	if err := tui(client, cfg, a.openIssue); err != nil {
-		fmt.Fprintf(stderr, "ltui: %s\n", err)
+		fmt.Fprintf(stderr, "mash: %s\n", err)
 		return 1
 	}
 	return 0
@@ -203,7 +203,7 @@ and export it, e.g. `+"`export LINEAR_API_KEY=lin_api_...`"+`.
 func listTabs(ctx context.Context, client app.Client, cfg config.Config, out, stderr io.Writer) int {
 	favs, err := client.Favorites(ctx)
 	if err != nil {
-		fmt.Fprintf(stderr, "ltui: couldn't load favorites: %s\n", err)
+		fmt.Fprintf(stderr, "mash: couldn't load favorites: %s\n", err)
 		return 1
 	}
 	for _, spec := range tabs.Build(cfg.File, favs) {

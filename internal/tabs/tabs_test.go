@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/config"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/config"
+	"github.com/delianides/mash/internal/model"
 )
 
 var favs = []model.Favorite{

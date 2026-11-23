@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/bookmarks"
-	"github.com/delianides/linear-tui/internal/linear"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/bookmarks"
+	"github.com/delianides/mash/internal/linear"
+	"github.com/delianides/mash/internal/model"
 )
 
 // bookmarked is a harness with a Bookmarks tab (file in a temp dir) and

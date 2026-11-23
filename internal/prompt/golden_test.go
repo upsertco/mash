@@ -6,14 +6,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/linear"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/linear"
+	"github.com/delianides/mash/internal/model"
 )
 
 // testdata/pms.json is a promptQuery answer and testdata/pms.txt what
 // Linear's "copy context for agent" gave for the same issue, both scrubbed
 // of real names. pms.txt's comment bodies are the API's: Linear rewrites
-// some markdown in them on export, and ltui doesn't.
+// some markdown in them on export, and mash doesn't.
 
 func TestAgentReproducesLinear(t *testing.T) {
 	body, err := os.ReadFile("testdata/pms.json")

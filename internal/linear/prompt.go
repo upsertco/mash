@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 // Prompt is what a template needs from the issue (uuid or identifier),

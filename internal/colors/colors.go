@@ -7,7 +7,7 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 // ParseHex reads "#RRGGBB" (or without the #); nil for anything else,

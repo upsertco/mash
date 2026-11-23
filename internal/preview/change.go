@@ -4,8 +4,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/delianides/linear-tui/internal/issuesort"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/issuesort"
+	"github.com/delianides/mash/internal/model"
 )
 
 // changeText is what someone did, to follow their name: " added label Bug".

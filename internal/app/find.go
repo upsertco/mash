@@ -9,15 +9,15 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/linear-tui/internal/fuzzy"
-	"github.com/delianides/linear-tui/internal/linear"
-	"github.com/delianides/linear-tui/internal/model"
-	"github.com/delianides/linear-tui/internal/preview"
-	"github.com/delianides/linear-tui/internal/resolve"
+	"github.com/delianides/mash/internal/fuzzy"
+	"github.com/delianides/mash/internal/linear"
+	"github.com/delianides/mash/internal/model"
+	"github.com/delianides/mash/internal/preview"
+	"github.com/delianides/mash/internal/resolve"
 )
 
 // The search box (F, mode find): type words and/or issue IDs, and the
-// issues that match show as you type: the ones ltui has straight away,
+// issues that match show as you type: the ones mash has straight away,
 // fuzzily, then Linear's search of the whole workspace once typing pauses.
 // Enter reads the picked issue full screen (the peek) without adding it
 // to any tab; esc goes back.
@@ -240,7 +240,7 @@ func (m *Model) onFindDone(msg findDoneMsg) {
 
 // findView is the list for what's typed, best first, and a note for its
 // last row ("Searching Linear…"), if any. The issues you named by ID come
-// first, then what ltui has that matches fuzzily, then what Linear found.
+// first, then what mash has that matches fuzzily, then what Linear found.
 func (m *Model) findView() ([]model.Issue, string) {
 	f := m.find
 	q := strings.TrimSpace(m.input.Value())

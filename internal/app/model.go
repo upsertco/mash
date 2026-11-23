@@ -1,4 +1,4 @@
-// Package app is ltui's terminal UI: state and event handling (Update),
+// Package app is mash's terminal UI: state and event handling (Update),
 // drawing (View), and the background work (fetches, actions, images, the
 // comment editor) that feeds it.
 //
@@ -18,16 +18,16 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/atotto/clipboard"
 
-	"github.com/delianides/linear-tui/internal/action"
-	"github.com/delianides/linear-tui/internal/config"
-	"github.com/delianides/linear-tui/internal/draft"
-	"github.com/delianides/linear-tui/internal/images"
-	"github.com/delianides/linear-tui/internal/mention"
-	"github.com/delianides/linear-tui/internal/model"
-	"github.com/delianides/linear-tui/internal/picker"
-	"github.com/delianides/linear-tui/internal/preview"
-	"github.com/delianides/linear-tui/internal/resolve"
-	"github.com/delianides/linear-tui/internal/tabs"
+	"github.com/delianides/mash/internal/action"
+	"github.com/delianides/mash/internal/config"
+	"github.com/delianides/mash/internal/draft"
+	"github.com/delianides/mash/internal/images"
+	"github.com/delianides/mash/internal/mention"
+	"github.com/delianides/mash/internal/model"
+	"github.com/delianides/mash/internal/picker"
+	"github.com/delianides/mash/internal/preview"
+	"github.com/delianides/mash/internal/resolve"
+	"github.com/delianides/mash/internal/tabs"
 )
 
 type mode int
@@ -66,7 +66,7 @@ type Status struct {
 type Options struct {
 	Client Client
 	Config config.Config
-	// The issue given on the command line (`ltui PMS-123`), upper-cased; ""
+	// The issue given on the command line (`mash PMS-123`), upper-cased; ""
 	// for none. It gets a tab of its own, after the rest, and the app opens
 	// on it full screen.
 	OpenIssue string

@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/delianides/linear-tui/internal/action"
-	"github.com/delianides/linear-tui/internal/model"
-	"github.com/delianides/linear-tui/internal/picker"
+	"github.com/delianides/mash/internal/action"
+	"github.com/delianides/mash/internal/model"
+	"github.com/delianides/mash/internal/picker"
 )
 
 // Ticket is what the ticket is now.

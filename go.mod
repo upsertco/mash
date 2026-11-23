@@ -1,4 +1,4 @@
-module github.com/delianides/linear-tui
+module github.com/delianides/mash
 
 go 1.27.3
 

@@ -7,12 +7,12 @@ import (
 	"io"
 	"strings"
 
-	"github.com/delianides/linear-tui/internal/config"
-	"github.com/delianides/linear-tui/internal/issuesort"
-	"github.com/delianides/linear-tui/internal/linear"
-	"github.com/delianides/linear-tui/internal/model"
-	"github.com/delianides/linear-tui/internal/prompt"
-	"github.com/delianides/linear-tui/internal/tabs"
+	"github.com/delianides/mash/internal/config"
+	"github.com/delianides/mash/internal/issuesort"
+	"github.com/delianides/mash/internal/linear"
+	"github.com/delianides/mash/internal/model"
+	"github.com/delianides/mash/internal/prompt"
+	"github.com/delianides/mash/internal/tabs"
 )
 
 // reader is what show and list ask of Linear. Neither changes anything.
@@ -29,7 +29,7 @@ func checkTemplate(cfg config.Config, name string) string {
 	if cfg.Templates.Has(name) {
 		return ""
 	}
-	return fmt.Sprintf("ltui: no template %q; there's %s\n", name, strings.Join(cfg.Templates.Names(), ", "))
+	return fmt.Sprintf("mash: no template %q; there's %s\n", name, strings.Join(cfg.Templates.Names(), ", "))
 }
 
 // showIssue prints one issue through the template.
@@ -41,15 +41,15 @@ func showIssue(ctx context.Context, c reader, cfg config.Config, id, templ strin
 	p, err := c.Prompt(ctx, id)
 	if err != nil {
 		if errors.Is(err, linear.ErrNotFound) {
-			fmt.Fprintf(stderr, "ltui: no issue %s (check the id, or whether you can access it)\n", id)
+			fmt.Fprintf(stderr, "mash: no issue %s (check the id, or whether you can access it)\n", id)
 		} else {
-			fmt.Fprintf(stderr, "ltui: couldn't load %s: %s\n", id, err)
+			fmt.Fprintf(stderr, "mash: couldn't load %s: %s\n", id, err)
 		}
 		return 1
 	}
 	text, err := cfg.Templates.Render(templ, p)
 	if err != nil {
-		fmt.Fprintf(stderr, "ltui: template %s: %s\n", templ, err)
+		fmt.Fprintf(stderr, "mash: template %s: %s\n", templ, err)
 		return 1
 	}
 	fmt.Fprint(out, text)
@@ -65,13 +65,13 @@ func listIssues(ctx context.Context, c reader, cfg config.Config, source, templ 
 	}
 	favs, err := c.Favorites(ctx)
 	if err != nil {
-		fmt.Fprintf(stderr, "ltui: couldn't load favorites: %s\n", err)
+		fmt.Fprintf(stderr, "mash: couldn't load favorites: %s\n", err)
 		return 1
 	}
 	all := tabs.All(cfg.File, favs)
 	spec, res, err := findList(ctx, c, all, source)
 	if err != nil {
-		fmt.Fprintf(stderr, "ltui: %s\n", err)
+		fmt.Fprintf(stderr, "mash: %s\n", err)
 		return 1
 	}
 
@@ -91,12 +91,12 @@ func listIssues(ctx context.Context, c reader, cfg config.Config, source, templ 
 	}
 	issues, err := c.Prompts(ctx, ids)
 	if err != nil {
-		fmt.Fprintf(stderr, "ltui: couldn't load the issues of %s: %s\n", name, err)
+		fmt.Fprintf(stderr, "mash: couldn't load the issues of %s: %s\n", name, err)
 		return 1
 	}
 	text, err := cfg.Templates.RenderList(templ, prompt.List{Name: name, Capped: res.Capped, Issues: issues})
 	if err != nil {
-		fmt.Fprintf(stderr, "ltui: template %s: %s\n", templ, err)
+		fmt.Fprintf(stderr, "mash: template %s: %s\n", templ, err)
 		if strings.Contains(err.Error(), "map has no entry for key") {
 			// Most likely a template for one issue, like agent.
 			fmt.Fprintf(stderr, "A list template sees .name, .capped and .issues. To render each issue with %s, loop:\n"+

@@ -12,15 +12,15 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/linear-tui/internal/action"
-	"github.com/delianides/linear-tui/internal/bookmarks"
-	"github.com/delianides/linear-tui/internal/config"
-	"github.com/delianides/linear-tui/internal/fuzzy"
-	"github.com/delianides/linear-tui/internal/linear"
-	"github.com/delianides/linear-tui/internal/model"
-	"github.com/delianides/linear-tui/internal/picker"
-	"github.com/delianides/linear-tui/internal/prompt"
-	"github.com/delianides/linear-tui/internal/resolve"
+	"github.com/delianides/mash/internal/action"
+	"github.com/delianides/mash/internal/bookmarks"
+	"github.com/delianides/mash/internal/config"
+	"github.com/delianides/mash/internal/fuzzy"
+	"github.com/delianides/mash/internal/linear"
+	"github.com/delianides/mash/internal/model"
+	"github.com/delianides/mash/internal/picker"
+	"github.com/delianides/mash/internal/prompt"
+	"github.com/delianides/mash/internal/resolve"
 )
 
 // A run goes: fetch the issue as it is now → resolve its steps, loading
@@ -230,7 +230,7 @@ func (m *Model) startPick(kind picker.Kind) {
 		return
 	}
 	if issue.TeamID == "" {
-		m.setStatus(statusErr, "refresh first (r): this list is from before ltui knew teams")
+		m.setStatus(statusErr, "refresh first (r): this list is from before mash knew teams")
 		return
 	}
 	current := issue.StateID
@@ -555,7 +555,7 @@ func (m *Model) beginRun(a action.Action) {
 	}
 	changesLinear := a.HasLinearStep()
 	if changesLinear && issue.TeamID == "" {
-		m.setStatus(statusErr, "refresh first (r): this list is from before ltui knew teams")
+		m.setStatus(statusErr, "refresh first (r): this list is from before mash knew teams")
 		return
 	}
 	m.runID++

@@ -1,4 +1,4 @@
-// Package draft is writing a comment in your editor: the file ltui hands
+// Package draft is writing a comment in your editor: the file mash hands
 // it, and what gets posted from the file that comes back. Pure, so it can
 // be tested.
 //
@@ -13,9 +13,9 @@ import (
 	"strings"
 )
 
-// Marker starts ltui's note. A line starting with this, and everything
+// Marker starts mash's note. A line starting with this, and everything
 // after it, is never posted.
-const Marker = "<!-- ltui:"
+const Marker = "<!-- mash:"
 
 // ReplyTo is the comment a reply answers, quoted in the note.
 type ReplyTo struct {

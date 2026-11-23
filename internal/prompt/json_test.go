@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 func render(t *testing.T, text string, p model.Prompt) (string, error) {

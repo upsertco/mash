@@ -68,7 +68,7 @@ func Parse(s string) (Key, bool) {
 	return Key{Rune: r, Ctrl: ctrl}, true
 }
 
-// IsFixed reports whether the key is one of ltui's own and so can't be
+// IsFixed reports whether the key is one of mash's own and so can't be
 // rebound.
 func (k Key) IsFixed() bool {
 	if k.Ctrl {

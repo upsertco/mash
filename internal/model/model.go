@@ -447,7 +447,7 @@ const (
 	SourceMyIssues SourceKind = iota
 	SourceView
 	SourceProject
-	// One issue, by identifier (`PMS-123`). From `ltui PMS-123`.
+	// One issue, by identifier (`PMS-123`). From `mash PMS-123`.
 	SourceIssue
 	// A search of the whole workspace by words (the F box). ID is the
 	// words; a whole identifier finds that one issue.

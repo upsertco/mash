@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/delianides/linear-tui/internal/action"
-	"github.com/delianides/linear-tui/internal/model"
-	"github.com/delianides/linear-tui/internal/prompt"
+	"github.com/delianides/mash/internal/action"
+	"github.com/delianides/mash/internal/model"
+	"github.com/delianides/mash/internal/prompt"
 )
 
 // renderTemplates is the text of each template the commands use, by name,

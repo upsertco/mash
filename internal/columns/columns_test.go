@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 // 2026-11-04T12:00:00Z

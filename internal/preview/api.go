@@ -15,8 +15,8 @@ package preview
 import (
 	"time"
 
-	"github.com/delianides/linear-tui/internal/images"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/images"
+	"github.com/delianides/mash/internal/model"
 )
 
 type ImageState int

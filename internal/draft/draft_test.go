@@ -8,7 +8,7 @@ import (
 func TestNewCommentStartsEmptyWithNoteUnderIt(t *testing.T) {
 	got := Template("", Note{Identifier: "PMS-1", Title: "Rooms not syncing"})
 	want := "\n\n" +
-		"<!-- ltui: everything from this line down is removed before posting.\n" +
+		"<!-- mash: everything from this line down is removed before posting.\n" +
 		"Comment on PMS-1 \"Rooms not syncing\"\n" +
 		"\n" +
 		"Save an empty comment to cancel. -->\n"
@@ -27,7 +27,7 @@ func TestReplyQuotesCommentAndCantBeCutShort(t *testing.T) {
 		ReplyTo:    &ReplyTo{Author: "ann", Ago: "1d ago", Body: "First line\n\nsee a --> b\n"},
 	})
 	want := "\n\n" +
-		"<!-- ltui: everything from this line down is removed before posting.\n" +
+		"<!-- mash: everything from this line down is removed before posting.\n" +
 		"Reply on PMS-1 \"Rooms not syncing\"\n" +
 		"to ann, 1d ago:\n" +
 		"\n" +

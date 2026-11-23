@@ -5,10 +5,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/linear-tui/internal/images"
-	"github.com/delianides/linear-tui/internal/issuesort"
-	"github.com/delianides/linear-tui/internal/model"
-	"github.com/delianides/linear-tui/internal/preview"
+	"github.com/delianides/mash/internal/images"
+	"github.com/delianides/mash/internal/issuesort"
+	"github.com/delianides/mash/internal/model"
+	"github.com/delianides/mash/internal/preview"
 )
 
 // maxScroll stands for "the bottom" until layout clamps it to the real one.

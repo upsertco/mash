@@ -3,7 +3,7 @@ package prompt
 import (
 	"strings"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 // Data is what a template sees as `.`: lower-case keys, the issue's own

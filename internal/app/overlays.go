@@ -7,8 +7,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/delianides/linear-tui/internal/picker"
-	"github.com/delianides/linear-tui/internal/preview"
+	"github.com/delianides/mash/internal/picker"
+	"github.com/delianides/mash/internal/preview"
 )
 
 // The boxes over the list. Each clears its own area first, so it covers

@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/delianides/linear-tui/internal/filter"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/filter"
+	"github.com/delianides/mash/internal/model"
 )
 
 type Kind int

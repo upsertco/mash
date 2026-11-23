@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/config"
-	"github.com/delianides/linear-tui/internal/linear"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/config"
+	"github.com/delianides/mash/internal/linear"
+	"github.com/delianides/mash/internal/model"
 )
 
 // readClient serves show and list from fixed answers, and records the
@@ -140,13 +140,13 @@ func TestParseShowAndListMistakes(t *testing.T) {
 		argv []string
 		want string
 	}{
-		{[]string{"show"}, "ltui: show needs an issue (like PMS-123)\n"},
-		{[]string{"show", "bogus"}, "ltui: bogus isn't an issue (like PMS-123)\n"},
-		{[]string{"show", "PMS-1", "PMS-2"}, "ltui: show takes one issue\n"},
-		{[]string{"list"}, "ltui: list needs a tab, view or project (or me)\n"},
-		{[]string{"list", "a", "b"}, "ltui: list takes one tab, view or project\n"},
-		{[]string{"list", "me", "-t"}, "ltui: -t needs a template name\n"},
-		{[]string{"list", "me", "--wat"}, "ltui: list doesn't take --wat\n"},
+		{[]string{"show"}, "mash: show needs an issue (like PMS-123)\n"},
+		{[]string{"show", "bogus"}, "mash: bogus isn't an issue (like PMS-123)\n"},
+		{[]string{"show", "PMS-1", "PMS-2"}, "mash: show takes one issue\n"},
+		{[]string{"list"}, "mash: list needs a tab, view or project (or me)\n"},
+		{[]string{"list", "a", "b"}, "mash: list takes one tab, view or project\n"},
+		{[]string{"list", "me", "-t"}, "mash: -t needs a template name\n"},
+		{[]string{"list", "me", "--wat"}, "mash: list doesn't take --wat\n"},
 	} {
 		_, bad := parseArgs(tc.argv)
 		if bad != tc.want {
@@ -176,14 +176,14 @@ func TestShowDefaultsToJSON(t *testing.T) {
 
 func TestShowUnknownIssue(t *testing.T) {
 	code, out, errOut := doShow(t, newReadClient(), readConfig(t, ""), "PMS-9", "json")
-	if code != 1 || out != "" || errOut != "ltui: no issue PMS-9 (check the id, or whether you can access it)\n" {
+	if code != 1 || out != "" || errOut != "mash: no issue PMS-9 (check the id, or whether you can access it)\n" {
 		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
 	}
 }
 
 func TestUnknownTemplateListsTheTemplates(t *testing.T) {
 	code, out, errOut := doShow(t, newReadClient(), readConfig(t, ""), "PMS-1", "nope")
-	if code != 2 || out != "" || errOut != "ltui: no template \"nope\"; there's agent, json, line\n" {
+	if code != 2 || out != "" || errOut != "mash: no template \"nope\"; there's agent, json, line\n" {
 		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
 	}
 }
@@ -191,7 +191,7 @@ func TestUnknownTemplateListsTheTemplates(t *testing.T) {
 func TestATemplateErrorIsReported(t *testing.T) {
 	cfg := readConfig(t, "[[templates]]\nname = \"bad\"\ntext = \"{{.nope}}\"\n")
 	code, out, errOut := doShow(t, newReadClient(), cfg, "PMS-1", "bad")
-	if code != 1 || out != "" || !strings.HasPrefix(errOut, "ltui: template bad: ") {
+	if code != 1 || out != "" || !strings.HasPrefix(errOut, "mash: template bad: ") {
 		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
 	}
 }
@@ -261,7 +261,7 @@ func TestListABareIDTriesAViewThenAProject(t *testing.T) {
 
 func TestListSomethingUnknown(t *testing.T) {
 	code, out, errOut := doList(t, newReadClient(), readConfig(t, ""), "Nope Tab", "line")
-	want := "ltui: no tab, view or project \"Nope Tab\"; tabs: My Issues, Triage, Room Queue\n"
+	want := "mash: no tab, view or project \"Nope Tab\"; tabs: My Issues, Triage, Room Queue\n"
 	if code != 1 || out != "" || errOut != want {
 		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
 	}

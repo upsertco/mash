@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 // promptBody wraps issue fields (JSON, without braces) in a promptQuery

@@ -22,7 +22,7 @@ import (
 	"text/template"
 	"text/template/parse"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 //go:embed builtin.tmpl

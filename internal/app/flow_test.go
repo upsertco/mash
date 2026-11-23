@@ -17,8 +17,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/delianides/linear-tui/internal/linear"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/linear"
+	"github.com/delianides/mash/internal/model"
 )
 
 func TestTheListLoadsAndTheSelectionMoves(t *testing.T) {
@@ -253,7 +253,7 @@ func TestFSearchesLocallyThenTheWorkspace(t *testing.T) {
 	h.keys("F")
 	h.wantScreen(" Search Linear ")
 	h.typeText("arvrep")
-	// What ltui has, fuzzily, straight away; Linear once typing pauses.
+	// What mash has, fuzzily, straight away; Linear once typing pauses.
 	if got := h.findLabels(); !slices.Equal(got, []string{"PMS-1"}) {
 		t.Fatalf("before = %v", got)
 	}
@@ -296,7 +296,7 @@ func TestFFindsIssuesByID(t *testing.T) {
 	if got := h.findLabels(); len(got) == 0 || got[0] != "PMS-117" {
 		t.Fatalf("117 = %v", got)
 	}
-	// A typed identifier, any case, is that issue; one ltui has needs no wait.
+	// A typed identifier, any case, is that issue; one mash has needs no wait.
 	h.keys("ctrl+u")
 	h.typeText("pms-11701")
 	if got := h.findLabels(); len(got) == 0 || got[0] != "PMS-11701" {
@@ -695,7 +695,7 @@ func TestCtrlEMovesTheTextToTheEditorAndBack(t *testing.T) {
 	if got := h.editor[0].cmd.Args[2]; got != `true "$1"` {
 		t.Fatalf("script = %q", got)
 	}
-	h.writeEditor("Start and more\n\n<!-- ltui: the note -->\n", nil)
+	h.writeEditor("Start and more\n\n<!-- mash: the note -->\n", nil)
 	if got := h.boxText(); got != "Start and more" {
 		t.Fatalf("box = %q", got)
 	}
@@ -953,7 +953,7 @@ func TestHashFindsIssuesHereThenOnLinear(t *testing.T) {
 	}
 	h.keys("c")
 	h.typeText("see #web")
-	// What ltui has shows straight away; Linear is asked once typing stops.
+	// What mash has shows straight away; Linear is asked once typing stops.
 	h.wantScreen("PMS-2  Webhook stopped")
 	h.wantScreen("Searching Linear…")
 	if h.client.called("SearchIssues") != 0 {

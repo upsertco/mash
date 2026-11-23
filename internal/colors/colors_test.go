@@ -3,7 +3,7 @@ package colors
 import (
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 func TestParseHex(t *testing.T) {

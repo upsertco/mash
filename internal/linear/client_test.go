@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 // fakeLinear answers every request with the next of its replies (repeating
@@ -267,7 +267,7 @@ func TestTheTeamsListFailsRatherThanLeaveTeamsOut(t *testing.T) {
 	f := newFake(t, `{"data":{"teams":{"pageInfo":{"hasNextPage":true},"nodes":[{"id":"t1","key":"INT","name":"Integrations"}]}}}`)
 	_, err := f.client().Teams(context.Background())
 	wantKind(t, err, ErrAPI)
-	if err.Error() != "more than 250 teams; ltui can't list them all" {
+	if err.Error() != "more than 250 teams; mash can't list them all" {
 		t.Errorf("message = %q", err.Error())
 	}
 }

@@ -1,4 +1,4 @@
-// Package config loads and validates ~/.config/linear-tui/config.toml.
+// Package config loads and validates ~/.config/mash/config.toml.
 package config
 
 import (
@@ -14,14 +14,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/BurntSushi/toml"
 
-	"github.com/delianides/linear-tui/internal/action"
-	"github.com/delianides/linear-tui/internal/emoji"
-	"github.com/delianides/linear-tui/internal/keys"
-	"github.com/delianides/linear-tui/internal/model"
-	"github.com/delianides/linear-tui/internal/prompt"
+	"github.com/delianides/mash/internal/action"
+	"github.com/delianides/mash/internal/emoji"
+	"github.com/delianides/mash/internal/keys"
+	"github.com/delianides/mash/internal/model"
+	"github.com/delianides/mash/internal/prompt"
 )
 
-// Sample is a commented example config, printed by `ltui --print-config`.
+// Sample is a commented example config, printed by `mash --print-config`.
 //
 //go:embed config.example.toml
 var Sample string
@@ -58,7 +58,7 @@ type File struct {
 	// Switching tabs or pressing r refreshes now and restarts the wait.
 	// 0 turns background refresh off.
 	RefreshSeconds int `toml:"refresh_seconds"`
-	// Open the preview pane when ltui starts. Off by default; p opens and
+	// Open the preview pane when mash starts. Off by default; p opens and
 	// closes it either way.
 	ShowPreview bool `toml:"show_preview"`
 	// The emoji offered when you react to a comment (e), in order; up to
@@ -168,7 +168,7 @@ func (c Config) BoundAction(msg tea.KeyPressMsg) (string, bool) {
 	return "", false
 }
 
-// BuiltinActions are the slugs of the actions ltui implements itself. They
+// BuiltinActions are the slugs of the actions mash implements itself. They
 // can't be redefined, but they can be bound to keys or unbound.
 var BuiltinActions = []string{"assign", "status", "team", "comment", "reply", "react", "bookmark"}
 
@@ -193,17 +193,17 @@ const MaxReactions = 9
 // ErrNoHome means there's nowhere to look for the config.
 var ErrNoHome = errors.New("HOME is not set")
 
-// DefaultPath is $XDG_CONFIG_HOME/linear-tui/config.toml, falling back to
-// ~/.config/linear-tui/config.toml.
+// DefaultPath is $XDG_CONFIG_HOME/mash/config.toml, falling back to
+// ~/.config/mash/config.toml.
 func DefaultPath() (string, error) {
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
-		return filepath.Join(x, "linear-tui", "config.toml"), nil
+		return filepath.Join(x, "mash", "config.toml"), nil
 	}
 	home := os.Getenv("HOME")
 	if home == "" {
 		return "", ErrNoHome
 	}
-	return filepath.Join(home, ".config", "linear-tui", "config.toml"), nil
+	return filepath.Join(home, ".config", "mash", "config.toml"), nil
 }
 
 // Load reads and parses the config at path. A missing file gives the
@@ -223,8 +223,8 @@ func load(path string) (Config, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		zon := filepath.Join(filepath.Dir(path), "config.zon")
 		if _, zerr := os.Stat(zon); zerr == nil {
-			return Config{}, fmt.Errorf("found %s, but ltui now reads TOML from %s; "+
-				"convert it (`ltui --print-config` prints a commented sample in the new format)", zon, path)
+			return Config{}, fmt.Errorf("found %s, but mash now reads TOML from %s; "+
+				"convert it (`mash --print-config` prints a commented sample in the new format)", zon, path)
 		}
 		return parse("", path, filepath.Dir(path))
 	}
@@ -694,7 +694,7 @@ func mergeBindings(file File, actions []action.Action) ([]Bound, error) {
 			return nil, fmt.Errorf("keybinding %q: not a key (use one character, or ctrl+ and one letter)", kb.Key)
 		}
 		if k.IsFixed() {
-			return nil, fmt.Errorf("keybinding %q: %s is one of ltui's own keys", kb.Key, kb.Key)
+			return nil, fmt.Errorf("keybinding %q: %s is one of mash's own keys", kb.Key, kb.Key)
 		}
 		if !isAction(actions, kb.Action) {
 			return nil, fmt.Errorf("keybinding %q: no action %q", kb.Key, kb.Action)

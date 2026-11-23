@@ -22,7 +22,7 @@ func TestMissingFileIsNoBookmarks(t *testing.T) {
 }
 
 func TestToggleAddsToTheTopAndRemoves(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "linear-tui", "bookmarks")
+	path := filepath.Join(t.TempDir(), "mash", "bookmarks")
 
 	for _, id := range []string{"PMS-1", "pms-2"} {
 		added, err := Toggle(path, id)

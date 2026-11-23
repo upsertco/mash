@@ -10,9 +10,9 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/delianides/linear-tui/internal/mention"
-	"github.com/delianides/linear-tui/internal/model"
-	"github.com/delianides/linear-tui/internal/preview"
+	"github.com/delianides/mash/internal/mention"
+	"github.com/delianides/mash/internal/model"
+	"github.com/delianides/mash/internal/preview"
 )
 
 // The comment box (mode compose): a text box over the list, with the
@@ -521,7 +521,7 @@ func isDigits(s string) bool {
 	return true
 }
 
-// issuesFor is the issues ltui already has that match, then what Linear's
+// issuesFor is the issues mash already has that match, then what Linear's
 // search found for the same words.
 func (m *Model) issuesFor(query string) ([]suggestion, string) {
 	c := m.compose

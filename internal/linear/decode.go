@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/delianides/linear-tui/internal/colors"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/colors"
+	"github.com/delianides/mash/internal/model"
 )
 
 // Decoding is split from the HTTP calls so it can be tested against
@@ -298,7 +298,7 @@ func decodePage(source model.Source, body []byte) (page, error) {
 	return page{name: name, issues: issues, nextCursor: conn.PageInfo.next()}, nil
 }
 
-// toIssue is the node as ltui keeps an issue.
+// toIssue is the node as mash keeps an issue.
 func (n issueNode) toIssue() model.Issue {
 	issue := model.Issue{
 		UUID:          n.ID,

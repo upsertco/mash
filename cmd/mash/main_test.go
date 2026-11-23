@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/linear-tui/internal/config"
-	"github.com/delianides/linear-tui/internal/linear"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/config"
+	"github.com/delianides/mash/internal/linear"
+	"github.com/delianides/mash/internal/model"
 )
 
 func TestSampleConfigParses(t *testing.T) {
@@ -49,11 +49,11 @@ func TestHelpAndSampleConfigPrintToStdout(t *testing.T) {
 
 func TestBadArgumentsExitWithTwo(t *testing.T) {
 	code, _, errOut := runWith(t, nil, "bogus")
-	if code != 2 || !strings.HasPrefix(errOut, "ltui: bogus isn't an option or an issue (like PMS-123)\n\n") || !strings.HasSuffix(errOut, usage) {
+	if code != 2 || !strings.HasPrefix(errOut, "mash: bogus isn't an option or an issue (like PMS-123)\n\n") || !strings.HasSuffix(errOut, usage) {
 		t.Fatalf("code %d, stderr %q", code, errOut)
 	}
 	code, _, errOut = runWith(t, nil, "PMS-1", "pms-2")
-	if code != 2 || errOut != "ltui: give one issue at a time\n" {
+	if code != 2 || errOut != "mash: give one issue at a time\n" {
 		t.Fatalf("code %d, stderr %q", code, errOut)
 	}
 }
@@ -76,7 +76,7 @@ func TestAnIssueCanBeGivenByIdentifierOrURL(t *testing.T) {
 
 func TestAMissingAPIKeySaysHowToMakeOne(t *testing.T) {
 	code, _, errOut := runWith(t, map[string]string{}, "--list")
-	if code != 1 || !strings.HasPrefix(errOut, "ltui: LINEAR_API_KEY is not set.\n") || !strings.Contains(errOut, "export LINEAR_API_KEY=lin_api_...") {
+	if code != 1 || !strings.HasPrefix(errOut, "mash: LINEAR_API_KEY is not set.\n") || !strings.Contains(errOut, "export LINEAR_API_KEY=lin_api_...") {
 		t.Fatalf("code %d, stderr %q", code, errOut)
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/model"
 )
 
 // withDuplicateStatus gives PMS a Duplicate status.

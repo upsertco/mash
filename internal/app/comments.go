@@ -10,10 +10,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/linear-tui/internal/columns"
-	"github.com/delianides/linear-tui/internal/draft"
-	"github.com/delianides/linear-tui/internal/mention"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/columns"
+	"github.com/delianides/mash/internal/draft"
+	"github.com/delianides/mash/internal/mention"
+	"github.com/delianides/mash/internal/model"
 )
 
 // maxCommentFile is the most of the edited file read back.
@@ -172,7 +172,7 @@ func (m *Model) openEditor() {
 	if dir == "" {
 		dir = "/tmp"
 	}
-	c.path = fmt.Sprintf("%s/ltui-%s-%d.md", dir, c.note.Identifier, m.now().UnixNano())
+	c.path = fmt.Sprintf("%s/mash-%s-%d.md", dir, c.note.Identifier, m.now().UnixNano())
 	text := draft.Template(m.drafts[c.key], c.note)
 	if err := writeNew(c.path, text); err != nil {
 		m.setStatus(statusErr, "couldn't write the comment to a file: "+err.Error())
@@ -187,7 +187,7 @@ func (m *Model) openEditor() {
 	if editor == "" {
 		editor = "vi"
 	}
-	cmd := &editorCommand{Cmd: exec.Command("/bin/sh", "-c", editor+` "$1"`, "ltui", c.path)}
+	cmd := &editorCommand{Cmd: exec.Command("/bin/sh", "-c", editor+` "$1"`, "mash", c.path)}
 	path := c.path
 	m.spawn(m.exec(cmd, func(err error) tea.Msg {
 		// Bubble Tea passes on its own error from taking the terminal back

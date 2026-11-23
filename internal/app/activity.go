@@ -6,8 +6,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/linear-tui/internal/model"
-	"github.com/delianides/linear-tui/internal/preview"
+	"github.com/delianides/mash/internal/model"
+	"github.com/delianides/mash/internal/preview"
 )
 
 // activityPause is how long the selection must rest on an issue before its

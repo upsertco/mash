@@ -8,13 +8,13 @@ import (
 	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
 
-	"github.com/delianides/linear-tui/internal/columns"
-	"github.com/delianides/linear-tui/internal/emoji"
-	"github.com/delianides/linear-tui/internal/images"
-	"github.com/delianides/linear-tui/internal/issuesort"
-	"github.com/delianides/linear-tui/internal/markdown"
-	"github.com/delianides/linear-tui/internal/mention"
-	"github.com/delianides/linear-tui/internal/model"
+	"github.com/delianides/mash/internal/columns"
+	"github.com/delianides/mash/internal/emoji"
+	"github.com/delianides/mash/internal/images"
+	"github.com/delianides/mash/internal/issuesort"
+	"github.com/delianides/mash/internal/markdown"
+	"github.com/delianides/mash/internal/mention"
+	"github.com/delianides/mash/internal/model"
 )
 
 var (

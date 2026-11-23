@@ -1,10 +1,10 @@
-# ltui config. Copy to ~/.config/linear-tui/config.toml and edit.
+# mash config. Copy to ~/.config/mash/config.toml and edit.
 # Every setting is optional; delete what you don't need.
 #
 # TOML puts every key written after a [[section]] header into that section,
 # so plain settings (name = value) go at the top, before the first [[...]].
 #
-# Actions run with /bin/sh in the background. ltui stays open, and never
+# Actions run with /bin/sh in the background. mash stays open, and never
 # moves focus itself; pass your terminal's own focus flag if you want that.
 #
 # Placeholders: {{id}} {{uuid}} {{title}} {{branch}} {{url}} {{team}}
@@ -16,7 +16,7 @@
 # (see [[templates]] below), also shell-quoted, and also exported as
 # LINEAR_TEMPLATE_NAME.
 #
-# ltui waits for the command's output to close before reporting ✓/✗.
+# mash waits for the command's output to close before reporting ✓/✗.
 # If you start something long-running with `&`, redirect its output
 # (`cmd >/dev/null 2>&1 &`) or the action will show as running until it ends.
 
@@ -131,7 +131,7 @@
 #
 # Your own templates: every templates/NAME.md beside this file, or
 # [[templates]] here with text (the template) or file (a path to it,
-# relative to this file's folder). They're read when ltui starts.
+# relative to this file's folder). They're read when mash starts.
 # [[templates]]
 # name = "short"
 # text = "Work on {{.id}}: {{.title}}\n\n{{.description}}{{range .threads}}{{range .comments}}\n\n{{.author}}: {{.body}}{{end}}{{end}}"
@@ -145,8 +145,8 @@
 #     {{end}}{{end}}
 #
 # The command line uses the same templates, without the TUI:
-#     ltui show PMS-123 -t agent | pbcopy
-#     ltui list "Unblocked Triage" -t short
+#     mash show PMS-123 -t agent | pbcopy
+#     mash list "Unblocked Triage" -t short
 # show renders one issue; list renders a tab, view or project as .name,
 # .capped (true when there were more than 250 issues) and .issues, each
 # issue what show would see, in the TUI's order. Without -t, both print
@@ -182,7 +182,7 @@
 # time (relative to the templates folder), and {{attr .title}} escapes
 # text for an XML attribute. Keep such files in a subfolder like parts/:
 # every .md directly in templates/ is a template, so text in it with {{
-# would stop ltui from starting. A misspelled key fails the action instead of sending
+# would stop mash from starting. A misspelled key fails the action instead of sending
 # a half-filled prompt.
 #
 # Templates can use each other: {{template "other" .}}, or a
@@ -196,7 +196,7 @@
 # menu. Defaults: a = assign, S = status, T = team, c = comment,
 # R = reply, e = react, b = bookmark.
 # Your bindings are added to these; binding a key that already has a
-# default replaces it. Write a key as "t" or "ctrl+t". ltui's own keys
+# default replaces it. Write a key as "t" or "ctrl+t". mash's own keys
 # (j k h l g G [ ] 1-9 / F s p r ? q space, ctrl+c/d/u) can't be bound.
 # [[keybindings]]
 # key = "ctrl+b"

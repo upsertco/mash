@@ -1,16 +1,16 @@
-# ltui: build, test and install.
-#   make            build ./ltui
+# mash: build, test and install.
+#   make            build ./mash
 #   make install    build and copy to $(BINDIR) (default ~/.local/bin)
 #   make test       run the tests (with the race detector)
-#   make clean      remove ./ltui
+#   make clean      remove ./mash
 
 BINDIR ?= $(HOME)/.local/bin
-BIN    := ltui
+BIN    := mash
 
 .PHONY: build install uninstall test clean
 
 build:
-	go build -trimpath -o $(BIN) ./cmd/ltui
+	go build -trimpath -o $(BIN) ./cmd/mash
 
 install: build
 	mkdir -p $(BINDIR)

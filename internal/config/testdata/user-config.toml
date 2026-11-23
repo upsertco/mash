@@ -1,10 +1,10 @@
-# ltui config. Copy to ~/.config/linear-tui/config.toml and edit.
+# mash config. Copy to ~/.config/mash/config.toml and edit.
 # Every setting is optional; delete what you don't need.
 #
 # TOML puts every key written after a [[section]] header into that section,
 # so plain settings (name = value) go at the top, before the first [[...]].
 #
-# Actions run with /bin/sh in the background. ltui stays open, and never
+# Actions run with /bin/sh in the background. mash stays open, and never
 # moves focus itself; pass your terminal's own focus flag if you want that.
 #
 # Placeholders: {{id}} {{uuid}} {{title}} {{branch}} {{url}} {{team}}
@@ -13,7 +13,7 @@
 # The same values are exported as LINEAR_ISSUE_ID, LINEAR_ISSUE_BRANCH, ...
 # which is handier inside a nested command string.
 #
-# ltui waits for the command's output to close before reporting ✓/✗.
+# mash waits for the command's output to close before reporting ✓/✗.
 # If you start something long-running with `&`, redirect its output
 # (`cmd >/dev/null 2>&1 &`) or the action will show as running until it ends.
 
