@@ -247,9 +247,9 @@ func TestDecodeActivityActorFallbacks(t *testing.T) {
 
 func TestDecodeFavoritesKeepsIssueViewsAndProjects(t *testing.T) {
 	favs, err := decodeFavorites([]byte(`{"data":{"favorites":{"nodes":[
- {"type":"project","sortOrder":-2,"customView":null,"project":{"id":"p1","name":"Room Queue"}},
- {"type":"customView","sortOrder":-1,"customView":{"id":"v1","name":"My Projects","modelName":"Project"},"project":null},
- {"type":"customView","sortOrder":0,"customView":{"id":"v2","name":"Triage","modelName":"Issue"},"project":null},
+ {"type":"project","sortOrder":-2,"customView":null,"project":{"id":"p1","slugId":"ps1","name":"Room Queue"}},
+ {"type":"customView","sortOrder":-1,"customView":{"id":"v1","slugId":"vs1","name":"My Projects","modelName":"Project"},"project":null},
+ {"type":"customView","sortOrder":0,"customView":{"id":"v2","slugId":"vs2","name":"Triage","modelName":"Issue"},"project":null},
  {"type":"label","sortOrder":1,"customView":null,"project":null}
 ]}}}`))
 	if err != nil {
@@ -264,8 +264,11 @@ func TestDecodeFavoritesKeepsIssueViewsAndProjects(t *testing.T) {
 			t.Errorf("favs[%d].Kind = %v, want %v", i, favs[i].Kind, k)
 		}
 	}
-	if favs[2].Name != "Triage" || favs[2].ID != "v2" {
+	if favs[2].Name != "Triage" || favs[2].ID != "v2" || favs[2].Slug != "vs2" {
 		t.Errorf("favs[2] = %+v", favs[2])
+	}
+	if favs[0].Slug != "ps1" {
+		t.Errorf("favs[0] = %+v", favs[0])
 	}
 	if favs[0].SortOrder != -2 {
 		t.Errorf("favs[0].SortOrder = %v", favs[0].SortOrder)

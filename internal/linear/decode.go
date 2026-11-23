@@ -188,12 +188,14 @@ func decodeFavorites(body []byte) ([]model.Favorite, error) {
 				SortOrder  float64 `json:"sortOrder"`
 				CustomView *struct {
 					ID        string `json:"id"`
+					SlugID    string `json:"slugId"`
 					Name      string `json:"name"`
 					ModelName string `json:"modelName"`
 				} `json:"customView"`
 				Project *struct {
-					ID   string `json:"id"`
-					Name string `json:"name"`
+					ID     string `json:"id"`
+					SlugID string `json:"slugId"`
+					Name   string `json:"name"`
 				} `json:"project"`
 			} `json:"nodes"`
 		} `json:"favorites"`
@@ -207,10 +209,10 @@ func decodeFavorites(body []byte) ([]model.Favorite, error) {
 		if v := n.CustomView; v != nil {
 			// A view can list issues or projects; only issue views are shown.
 			if v.ModelName == "Issue" {
-				f = model.Favorite{Kind: model.FavoriteIssueView, ID: v.ID, Name: v.Name, SortOrder: n.SortOrder}
+				f = model.Favorite{Kind: model.FavoriteIssueView, ID: v.ID, Slug: v.SlugID, Name: v.Name, SortOrder: n.SortOrder}
 			}
 		} else if p := n.Project; p != nil {
-			f = model.Favorite{Kind: model.FavoriteProject, ID: p.ID, Name: p.Name, SortOrder: n.SortOrder}
+			f = model.Favorite{Kind: model.FavoriteProject, ID: p.ID, Slug: p.SlugID, Name: p.Name, SortOrder: n.SortOrder}
 		}
 		out[i] = f
 	}

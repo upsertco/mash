@@ -24,8 +24,8 @@ const favoritesQuery = `query {
   favorites(first: 100) {
     nodes {
       type sortOrder
-      customView { id name modelName }
-      project { id name }
+      customView { id slugId name modelName }
+      project { id slugId name }
     }
   }
 }`
@@ -58,10 +58,11 @@ var bookmarksQuery = "query($ids: [ID!], $after: String) { issues(filter: { id: 
 // issueQuery: `issue(id:)` takes the uuid or the identifier (`PMS-123`).
 const issueQuery = "query($id: String!) { issue(id: $id) {" + nodeFields + "} }"
 
-// promptQuery is what a template needs from one issue: the issue now,
+// promptFields is what a template needs from an issue: the issue now,
 // with its labels, relations both ways, sub-issues, attachments and
 // comments. nodeFields' `team { id key }` merges with `team { name }`.
-const promptQuery = "query($id: String!) { issue(id: $id) {" + nodeFields + `
+// About 360 complexity points an issue.
+const promptFields = nodeFields + `
   team { name }
   labels(first: 50) { nodes { name parent { name } } }
   relations(first: 50) { nodes { type relatedIssue { identifier title state { name } } } }
@@ -71,8 +72,14 @@ const promptQuery = "query($id: String!) { issue(id: $id) {" + nodeFields + `
   comments(first: 100) { nodes {
     id body createdAt parent { id }
     user { name } botActor { name } externalUser { name }
-  } }
-} }`
+  } }`
+
+// promptQuery is promptFields for one issue (uuid or identifier).
+const promptQuery = "query($id: String!) { issue(id: $id) {" + promptFields + "} }"
+
+// promptsQuery is promptFields for up to promptBatch issues at once.
+var promptsQuery = "query($ids: [ID!]) { issues(first: " + strconv.Itoa(promptBatch) +
+	", filter: { id: { in: $ids } }) { nodes {" + promptFields + "} } }"
 
 // activityQuery is the changes and comments on one issue. Each history
 // entry can hold several changes at once (a team move also changes the

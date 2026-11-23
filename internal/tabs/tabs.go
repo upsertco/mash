@@ -12,6 +12,9 @@ import (
 type TabSpec struct {
 	Label  string
 	Source model.Source
+	// The view's or project's slug (the code ending its URL), for a
+	// favorite; "" otherwise.
+	Slug string
 	// True when the label came from config and must not be replaced by the
 	// name Linear returns.
 	FixedLabel bool
@@ -36,12 +39,58 @@ func (t TabSpec) matchesName(name string) bool {
 	return strings.EqualFold(t.Label, name) || t.id() == name
 }
 
+// Named says whether name picks this tab on the command line: its label
+// (any case), its id, its view's or project's slug, or a Linear URL of
+// that view or project.
+func (t TabSpec) Named(name string) bool {
+	if name == "" {
+		return false
+	}
+	if t.matchesName(name) {
+		return true
+	}
+	id := config.ExtractID(name)
+	return id == t.Source.ID || t.Slug != "" && id == t.Slug
+}
+
 // Build orders tabs as My Issues, favorites (sidebar order), config tabs,
 // Bookmarks; then applies hide, then pulls the names in order to the front.
 func Build(file config.File, favorites []model.Favorite) []TabSpec {
+	list := every(file, favorites, file.ShowMyIssues)
+
+	list = slices.DeleteFunc(list, func(t TabSpec) bool {
+		return slices.ContainsFunc(file.Hide, t.matchesName)
+	})
+
+	// Reorder: each listed name moves to position front, in order.
+	front := 0
+	for _, name := range file.Order {
+		for i := front; i < len(list); i++ {
+			if list[i].matchesName(name) {
+				tab := list[i]
+				copy(list[front+1:i+1], list[front:i])
+				list[front] = tab
+				front++
+				break
+			}
+		}
+	}
+	return settle(list, file)
+}
+
+// All is every tab there could be, in Build's starting order, with each
+// one's sort and columns: My Issues even when it's turned off, and hidden
+// tabs too. For the command line, where naming a tab is asking for it.
+func All(file config.File, favorites []model.Favorite) []TabSpec {
+	return settle(every(file, favorites, true), file)
+}
+
+// every is the tabs in their starting order: My Issues (when myIssues),
+// favorites (sidebar order), config tabs, Bookmarks.
+func every(file config.File, favorites []model.Favorite, myIssues bool) []TabSpec {
 	var list []TabSpec
 
-	if file.ShowMyIssues {
+	if myIssues {
 		list = append(list, TabSpec{Label: "My Issues", Source: model.Source{Kind: model.SourceMyIssues}})
 	}
 
@@ -58,9 +107,9 @@ func Build(file config.File, favorites []model.Favorite) []TabSpec {
 	for _, f := range sorted {
 		switch f.Kind {
 		case model.FavoriteIssueView:
-			list = append(list, TabSpec{Label: f.Name, Source: model.Source{Kind: model.SourceView, ID: f.ID}})
+			list = append(list, TabSpec{Label: f.Name, Source: model.Source{Kind: model.SourceView, ID: f.ID}, Slug: f.Slug})
 		case model.FavoriteProject:
-			list = append(list, TabSpec{Label: f.Name, Source: model.Source{Kind: model.SourceProject, ID: f.ID}})
+			list = append(list, TabSpec{Label: f.Name, Source: model.Source{Kind: model.SourceProject, ID: f.ID}, Slug: f.Slug})
 		}
 	}
 
@@ -86,24 +135,11 @@ func Build(file config.File, favorites []model.Favorite) []TabSpec {
 		})
 	}
 
-	list = slices.DeleteFunc(list, func(t TabSpec) bool {
-		return slices.ContainsFunc(file.Hide, t.matchesName)
-	})
+	return list
+}
 
-	// Reorder: each listed name moves to position front, in order.
-	front := 0
-	for _, name := range file.Order {
-		for i := front; i < len(list); i++ {
-			if list[i].matchesName(name) {
-				tab := list[i]
-				copy(list[front+1:i+1], list[front:i])
-				list[front] = tab
-				front++
-				break
-			}
-		}
-	}
-
+// settle sets each tab's starting sort and its columns from config.
+func settle(list []TabSpec, file config.File) []TabSpec {
 	for i := range list {
 		tab := &list[i]
 		// Starting sort: projects group by milestone unless config says

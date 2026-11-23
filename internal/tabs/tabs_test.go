@@ -112,6 +112,49 @@ func TestBookmarksComeLastAndCanBeOrderedOrHidden(t *testing.T) {
 	}
 }
 
+func TestAllKeepsHiddenTabsAndMyIssuesWithTheirSort(t *testing.T) {
+	file := config.DefaultFile()
+	file.ShowMyIssues = false
+	file.BookmarksPath = "/cfg/bookmarks"
+	file.Hide = []string{"Blocked Triage", "Bookmarks"}
+	file.Order = []string{"Unblocked Triage"}
+	file.Sort = []config.SortRule{{Tab: "blocked triage", By: "updated"}}
+	all := All(file, favs)
+	if got, want := labels(all), "My Issues | Room Queue | Blocked Triage | Unblocked Triage | Bookmarks"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if all[2].Sort != model.SortUpdated || all[1].Sort != model.SortMilestone || all[0].Sort != model.SortLinear {
+		t.Errorf("sorts: %v %v %v", all[0].Sort, all[1].Sort, all[2].Sort)
+	}
+}
+
+func TestNamedMatchesLabelIDSlugAndURL(t *testing.T) {
+	slugged := []model.Favorite{{Kind: model.FavoriteProject, ID: "p-uuid", Slug: "c9206d93bd6b", Name: "Room Queue"}}
+	file := config.DefaultFile()
+	file.Tabs = []config.TabEntry{{View: "https://linear.app/acme/view/bugs-abc123"}}
+	all := All(file, slugged)
+	room, bugs := all[1], all[2]
+	for _, name := range []string{
+		"room queue", "p-uuid", "c9206d93bd6b",
+		"https://linear.app/acme/project/room-queue-c9206d93bd6b",
+		"https://linear.app/acme/project/room-queue-c9206d93bd6b/overview",
+	} {
+		if !room.Named(name) {
+			t.Errorf("Room Queue isn't named by %q", name)
+		}
+	}
+	for _, name := range []string{"abc123", "https://linear.app/acme/view/bugs-abc123"} {
+		if !bugs.Named(name) {
+			t.Errorf("the unlabeled tab isn't named by %q", name)
+		}
+	}
+	for _, name := range []string{"room", "", "https://linear.app/acme/view/other-999"} {
+		if room.Named(name) || bugs.Named(name) {
+			t.Errorf("%q names a tab", name)
+		}
+	}
+}
+
 func TestMyIssuesCanBeTurnedOff(t *testing.T) {
 	file := config.DefaultFile()
 	file.ShowMyIssues = false

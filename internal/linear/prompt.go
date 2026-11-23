@@ -3,6 +3,7 @@ package linear
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,10 +15,16 @@ import (
 // fetched now.
 func (c *Client) Prompt(ctx context.Context, issueID string) (model.Prompt, error) {
 	body, err := c.post(ctx, promptQuery, map[string]any{"id": issueID}, anyFailure)
-	if err != nil {
-		return model.Prompt{}, err
+	var p model.Prompt
+	if err == nil {
+		p, err = decodePrompt(body)
 	}
-	return decodePrompt(body)
+	// Linear's own wording for a wrong issue id, as in Issues.
+	var le *Error
+	if errors.As(err, &le) && strings.HasPrefix(le.Message, "Entity not found") {
+		return model.Prompt{}, notFound()
+	}
+	return p, err
 }
 
 // DecodePrompt is decodePrompt, for tests in other packages that start
@@ -117,10 +124,52 @@ func decodePrompt(body []byte) (model.Prompt, error) {
 	if err := decode(body, &data); err != nil {
 		return model.Prompt{}, err
 	}
-	n := data.Issue
-	if n == nil {
+	if data.Issue == nil {
 		return model.Prompt{}, notFound()
 	}
+	return data.Issue.prompt(), nil
+}
+
+// promptBatch is how many issues Prompts asks for at once: Linear refuses
+// a query over about 10,000 complexity points, and each issue costs about
+// 360. A var so tests can make it small.
+var promptBatch = 20
+
+// Prompts is Prompt for many issues (uuids or identifiers), in the order
+// given, fetched promptBatch at a time. An issue Linear doesn't return
+// (deleted, or no access) is left out.
+func (c *Client) Prompts(ctx context.Context, ids []string) ([]model.Prompt, error) {
+	got := map[string]model.Prompt{}
+	for start := 0; start < len(ids); start += promptBatch {
+		batch := ids[start:min(start+promptBatch, len(ids))]
+		body, err := c.post(ctx, promptsQuery, map[string]any{"ids": batch}, anyFailure)
+		if err != nil {
+			return nil, err
+		}
+		var data struct {
+			Issues struct {
+				Nodes []promptNode `json:"nodes"`
+			} `json:"issues"`
+		}
+		if err := decode(body, &data); err != nil {
+			return nil, err
+		}
+		for _, n := range data.Issues.Nodes {
+			p := n.prompt()
+			got[p.Issue.UUID] = p
+			got[p.Issue.Identifier] = p
+		}
+	}
+	out := make([]model.Prompt, 0, len(ids))
+	for _, id := range ids {
+		if p, ok := got[id]; ok {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (n *promptNode) prompt() model.Prompt {
 	p := model.Prompt{Issue: n.toIssue(), TeamName: n.Team.Name}
 	for _, l := range n.Labels.Nodes {
 		label := model.PromptLabel{Name: l.Name}
@@ -189,7 +238,7 @@ func decodePrompt(body []byte) (model.Prompt, error) {
 		p.Threads[i].Comments = append(p.Threads[i].Comments, c.prompt())
 	}
 	p.Threads = slices.DeleteFunc(p.Threads, func(t model.PromptThread) bool { return len(t.Comments) == 0 })
-	return p, nil
+	return p
 }
 
 // author is the first of the comment's user, bot and external user that

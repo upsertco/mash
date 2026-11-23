@@ -467,8 +467,10 @@ type Source struct {
 
 // Favorite is a favorite from the Linear sidebar, reduced to what tabs need.
 type Favorite struct {
-	Kind      FavoriteKind
-	ID        string
+	Kind FavoriteKind
+	ID   string
+	// Linear's slugId: the code at the end of the view's or project's URL.
+	Slug      string
 	Name      string
 	SortOrder float64
 }

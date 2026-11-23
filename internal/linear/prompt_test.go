@@ -150,3 +150,92 @@ func TestPromptIssueNotFound(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// promptNodeJSON is one issue as promptsQuery returns it.
+func promptNodeJSON(uuid, identifier string) string {
+	return `{"id":"` + uuid + `","identifier":"` + identifier + `","title":"T","url":"u","branchName":"b",
+	  "priority":0,"description":"",
+	  "state":{"id":"s1","name":"Todo","type":"unstarted","color":"#aaaaaa"},
+	  "team":{"id":"t1","key":"PMS","name":"PMS Engineering"},
+	  "labels":{"nodes":[]},"relations":{"nodes":[]},"inverseRelations":{"nodes":[]},
+	  "children":{"nodes":[]},"attachments":{"nodes":[]},
+	  "comments":{"nodes":[{"id":"c1","body":"hi","createdAt":"2026-01-01T00:00:00Z","parent":null,
+	    "user":{"name":"Ada"},"botActor":null,"externalUser":null}]}}`
+}
+
+func TestPromptsBatchesAndKeepsTheOrderAsked(t *testing.T) {
+	old := promptBatch
+	promptBatch = 2
+	t.Cleanup(func() { promptBatch = old })
+	f := newFake(t,
+		// Linear's order, not the order asked.
+		`{"data":{"issues":{"nodes":[`+promptNodeJSON("u2", "PMS-2")+`,`+promptNodeJSON("u1", "PMS-1")+`]}}}`,
+		`{"data":{"issues":{"nodes":[`+promptNodeJSON("u3", "PMS-3")+`]}}}`,
+	)
+	got, err := f.client().Prompts(t.Context(), []string{"u1", "u2", "u3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, p := range got {
+		ids = append(ids, p.Issue.Identifier)
+	}
+	if !reflect.DeepEqual(ids, []string{"PMS-1", "PMS-2", "PMS-3"}) {
+		t.Fatalf("ids = %v", ids)
+	}
+	if f.count() != 2 {
+		t.Fatalf("%d requests, want 2", f.count())
+	}
+	if want := []any{"u1", "u2"}; !reflect.DeepEqual(f.sent(t, 0).Variables["ids"], want) {
+		t.Fatalf("first batch = %v", f.sent(t, 0).Variables["ids"])
+	}
+	if want := []any{"u3"}; !reflect.DeepEqual(f.sent(t, 1).Variables["ids"], want) {
+		t.Fatalf("second batch = %v", f.sent(t, 1).Variables["ids"])
+	}
+	// Each one decoded like Prompt: threads and team name.
+	if got[0].TeamName != "PMS Engineering" || len(got[0].Threads) != 1 || got[0].Threads[0].Comments[0].Author != "Ada" {
+		t.Fatalf("prompt = %+v", got[0])
+	}
+}
+
+func TestPromptsMatchesIdentifiersToo(t *testing.T) {
+	f := newFake(t, `{"data":{"issues":{"nodes":[`+promptNodeJSON("u1", "PMS-1")+`]}}}`)
+	got, err := f.client().Prompts(t.Context(), []string{"PMS-1"})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
+func TestPromptsLeavesOutIssuesLinearDoesntReturn(t *testing.T) {
+	f := newFake(t, `{"data":{"issues":{"nodes":[`+promptNodeJSON("u2", "PMS-2")+`]}}}`)
+	got, err := f.client().Prompts(t.Context(), []string{"u1", "u2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Issue.Identifier != "PMS-2" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestPromptsOfNothingSendsNothing(t *testing.T) {
+	f := newFake(t, `{}`)
+	got, err := f.client().Prompts(t.Context(), nil)
+	if err != nil || len(got) != 0 || f.count() != 0 {
+		t.Fatalf("got %v, %v, %d requests", got, err, f.count())
+	}
+}
+
+func TestPromptOfAnUnknownIssueIsNotFound(t *testing.T) {
+	f := newFake(t, `{"errors":[{"message":"Entity not found: Issue"}],"data":null}`)
+	_, err := f.client().Prompt(t.Context(), "PMS-999999")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPromptsErrorStops(t *testing.T) {
+	f := newFake(t, `{"errors":[{"message":"Query too complex"}]}`)
+	if _, err := f.client().Prompts(t.Context(), []string{"u1"}); err == nil {
+		t.Fatal("no error")
+	}
+}
