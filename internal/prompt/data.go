@@ -22,6 +22,17 @@ func Data(p model.Prompt) map[string]any {
 		"project":     i.Project,
 		"status":      i.Status,
 		"description": i.Description,
+		"state_type":  string(i.StateType),
+		"assignee":    i.Assignee,
+		"priority":    priorityNames[min(int(i.Priority), len(priorityNames)-1)],
+		"cycle":       i.Cycle,
+		"milestone":   "",
+		"sla":         i.SLABreachesAt,
+		"created":     i.CreatedAt,
+		"updated":     i.UpdatedAt,
+	}
+	if i.Milestone != nil {
+		d["milestone"] = i.Milestone.Name
 	}
 
 	labels := make([]map[string]any, len(p.Labels))
@@ -60,6 +71,9 @@ func Data(p model.Prompt) map[string]any {
 	d["threads"] = threads
 	return d
 }
+
+// priorityNames is Linear's priority scale by number (0 none … 4 low).
+var priorityNames = []string{"none", "urgent", "high", "medium", "low"}
 
 func issues(list []model.PromptIssue) []map[string]any {
 	out := make([]map[string]any, len(list))

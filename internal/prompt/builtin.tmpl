@@ -67,3 +67,8 @@ Suggested branch name: {{.branch}}
 {{.body}}
 {{end}}</comment>
 {{- end}}
+
+{{- /* The built-in "json" template: everything the template sees, as
+indented JSON, then a newline. Works on an issue (show) and a list. */ -}}
+{{define "json"}}{{json_indent .}}
+{{end}}

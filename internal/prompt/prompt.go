@@ -12,6 +12,7 @@ package prompt
 
 import (
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -206,8 +207,31 @@ func (s *Set) Names() []string {
 
 // Render runs the template name on the issue.
 func (s *Set) Render(name string, p model.Prompt) (string, error) {
+	return s.execute(name, Data(p))
+}
+
+// List is a list of issues to render: a view, a project, a tab.
+type List struct {
+	// The list's name: the view's or project's, or the tab's label.
+	Name string
+	// More issues exist than were fetched.
+	Capped bool
+	Issues []model.Prompt
+}
+
+// RenderList runs the template name on a list: `.name`, `.capped`, and
+// `.issues`, each issue the same shape Render gives.
+func (s *Set) RenderList(name string, l List) (string, error) {
+	issues := make([]map[string]any, len(l.Issues))
+	for i, p := range l.Issues {
+		issues[i] = Data(p)
+	}
+	return s.execute(name, map[string]any{"name": l.Name, "capped": l.Capped, "issues": issues})
+}
+
+func (s *Set) execute(name string, data any) (string, error) {
 	var b strings.Builder
-	if err := s.root.ExecuteTemplate(&b, name, Data(p)); err != nil {
+	if err := s.root.ExecuteTemplate(&b, name, data); err != nil {
 		return "", err
 	}
 	return b.String(), nil
@@ -215,8 +239,46 @@ func (s *Set) Render(name string, p model.Prompt) (string, error) {
 
 var attrEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
 
+// toJSON is v as JSON, indented by indent ("" for compact). Text stays as
+// written: no < for < as Go would do for HTML.
+func toJSON(v any, indent string) (string, error) {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", indent)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(b.String(), "\n"), nil
+}
+
 func funcs(templatesDir string) template.FuncMap {
 	return template.FuncMap{
+		// json is v as compact JSON; json_indent indents it by two spaces.
+		"json":        func(v any) (string, error) { return toJSON(v, "") },
+		"json_indent": func(v any) (string, error) { return toJSON(v, "  ") },
+		// dict builds an object from key, value pairs.
+		"dict": func(pairs ...any) (map[string]any, error) {
+			if len(pairs)%2 != 0 {
+				return nil, errors.New("dict takes key, value pairs")
+			}
+			m := make(map[string]any, len(pairs)/2)
+			for i := 0; i < len(pairs); i += 2 {
+				k, ok := pairs[i].(string)
+				if !ok {
+					return nil, fmt.Errorf("dict key %v isn't a string", pairs[i])
+				}
+				m[k] = pairs[i+1]
+			}
+			return m, nil
+		},
+		// list builds an array.
+		"list": func(items ...any) []any {
+			if items == nil {
+				return []any{}
+			}
+			return items
+		},
 		// file is a file's contents, read now. Relative paths are from the
 		// templates directory.
 		"file": func(path string) (string, error) {
