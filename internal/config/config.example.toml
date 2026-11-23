@@ -144,8 +144,19 @@
 #     {{.author}}: {{.body}}
 #     {{end}}{{end}}
 #
+# The command line uses the same templates, without the TUI:
+#     ltui show PMS-123 -t agent | pbcopy
+#     ltui list "Unblocked Triage" -t short
+# show renders one issue; list renders a tab, view or project as .name,
+# .capped (true when there were more than 250 issues) and .issues, each
+# issue what show would see, in the TUI's order. Without -t, both print
+# everything as JSON (the built-in "json").
+#
 # What a template sees: .id .uuid .title .url .branch .team (key)
-# .team_name .project .status .description, and these lists:
+# .team_name .project .status .state_type (triage, started, …)
+# .assignee .priority (none urgent high medium low) .cycle .milestone
+# .sla (when it breaches, "" for none) .created .updated .description,
+# and these lists:
 #     .labels       each .name .group ("" when not in a group)
 #     .relations    each .type (related blocks blocked-by duplicate-of
 #                   duplicated-by) and .issues, each .id .title .status
@@ -153,7 +164,12 @@
 #     .attachments  each .title .subtitle .url .source .created
 #     .threads      each .id .inline and .comments, each .id .author
 #                   .created .body .inline (oldest first)
-# Two functions: {{file "parts/rules.md"}} is a file's contents, read each
+# For JSON: {{json .}} is a value as JSON ({{json_indent .}} indented),
+# and {{dict "id" .id "title" .title}} and {{list 1 2}} build an object
+# and an array to hand it, e.g. one line of JSON per issue of a list:
+#     {{range .issues}}{{json (dict "id" .id "title" .title "sla" .sla)}}
+#     {{end}}
+# Two more: {{file "parts/rules.md"}} is a file's contents, read each
 # time (relative to the templates folder), and {{attr .title}} escapes
 # text for an XML attribute. Keep such files in a subfolder like parts/:
 # every .md directly in templates/ is a template, so text in it with {{

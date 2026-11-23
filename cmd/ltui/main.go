@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -19,6 +20,8 @@ import (
 const usage = `ltui - a terminal launchpad for your Linear issues
 
 Usage: ltui [option] [ISSUE]
+       ltui show ISSUE [-t TEMPLATE]
+       ltui list LIST  [-t TEMPLATE]
 
   (no option)      open the TUI
   ISSUE            open the TUI on one issue, full screen: PMS-123 or its
@@ -26,6 +29,17 @@ Usage: ltui [option] [ISSUE]
   --list           print each tab and its issues, without the TUI
   --print-config   print a commented sample config
   --help           show this help
+
+  show ISSUE       print one issue through a template
+  list LIST        print a list's issues through a template, in the order
+                   the TUI shows them. LIST is a tab's name ("Unblocked
+                   Triage"), me (My Issues), bookmarks, or a view's or
+                   project's URL or id
+  -t, --template   the template: json (the default: everything, as
+                   JSON), agent (Linear's agent prompt), or one of yours
+                   from templates/ beside the config
+
+show and list only read from Linear; they print nothing but the result.
 
 Needs LINEAR_API_KEY (a personal API key from Linear settings).
 Config: $XDG_CONFIG_HOME/linear-tui/config.toml or ~/.config/linear-tui/config.toml
@@ -42,11 +56,16 @@ type tuiFunc func(client *linear.Client, cfg config.Config, openIssue string) er
 type args struct {
 	help, printConfig, list bool
 	openIssue               string
+	// "show" or "list", with what to show or list and the template.
+	command, target, template string
 }
 
 // parseArgs reads the command line. On a mistake it returns the message
 // for stderr.
 func parseArgs(argv []string) (args, string) {
+	if len(argv) > 0 && (argv[0] == "show" || argv[0] == "list") {
+		return parseRead(argv[0], argv[1:])
+	}
 	var a args
 	for _, arg := range argv {
 		switch arg {
@@ -69,6 +88,57 @@ func parseArgs(argv []string) (args, string) {
 			a.openIssue = id
 		}
 	}
+	return a, ""
+}
+
+// parseRead reads what follows show or list: one target and -t TEMPLATE
+// (or --template TEMPLATE, --template=TEMPLATE), in any order.
+func parseRead(command string, rest []string) (args, string) {
+	a := args{command: command, template: "json"}
+	var targets []string
+	for i := 0; i < len(rest); i++ {
+		arg := rest[i]
+		switch {
+		case arg == "--help" || arg == "-h":
+			return args{help: true}, ""
+		case arg == "-t" || arg == "--template":
+			if i+1 >= len(rest) || rest[i+1] == "" {
+				return a, fmt.Sprintf("ltui: %s needs a template name\n", arg)
+			}
+			i++
+			a.template = rest[i]
+		case strings.HasPrefix(arg, "--template="):
+			a.template = strings.TrimPrefix(arg, "--template=")
+			if a.template == "" {
+				return a, "ltui: --template needs a template name\n"
+			}
+		case strings.HasPrefix(arg, "-") && len(arg) > 1:
+			return a, fmt.Sprintf("ltui: %s doesn't take %s\n", command, arg)
+		default:
+			targets = append(targets, arg)
+		}
+	}
+	if command == "show" {
+		switch {
+		case len(targets) == 0:
+			return a, "ltui: show needs an issue (like PMS-123)\n"
+		case len(targets) > 1:
+			return a, "ltui: show takes one issue\n"
+		}
+		id, ok := linear.IssueRef(targets[0])
+		if !ok {
+			return a, fmt.Sprintf("ltui: %s isn't an issue (like PMS-123)\n", targets[0])
+		}
+		a.target = id
+		return a, ""
+	}
+	switch {
+	case len(targets) == 0:
+		return a, "ltui: list needs a tab, view or project (or me)\n"
+	case len(targets) > 1:
+		return a, "ltui: list takes one tab, view or project\n"
+	}
+	a.target = targets[0]
 	return a, ""
 }
 
@@ -108,6 +178,12 @@ and export it, e.g. `+"`export LINEAR_API_KEY=lin_api_...`"+`.
 	}
 
 	client := linear.New(apiKey)
+	switch a.command {
+	case "show":
+		return showIssue(context.Background(), client, cfg, a.target, a.template, stdout, stderr)
+	case "list":
+		return listIssues(context.Background(), client, cfg, a.target, a.template, stdout, stderr)
+	}
 	if a.list {
 		if a.openIssue != "" {
 			fmt.Fprintln(stderr, "ltui: --list shows tabs; leave out the issue")
