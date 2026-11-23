@@ -72,14 +72,10 @@ type issueNode struct {
 		// Only promptQuery asks for it.
 		Name string `json:"name"`
 	} `json:"team"`
-	Project *struct {
-		Name string `json:"name"`
-	} `json:"project"`
-	ProjectMilestone *struct {
-		Name      string  `json:"name"`
-		SortOrder float64 `json:"sortOrder"`
-	} `json:"projectMilestone"`
-	Cycle *struct {
+	// Only promptQuery asks for more than the name.
+	Project          *projectNode   `json:"project"`
+	ProjectMilestone *milestoneNode `json:"projectMilestone"`
+	Cycle            *struct {
 		Number float64 `json:"number"`
 		Name   *string `json:"name"`
 	} `json:"cycle"`

@@ -59,11 +59,18 @@ var bookmarksQuery = "query($ids: [ID!], $after: String) { issues(filter: { id: 
 const issueQuery = "query($id: String!) { issue(id: $id) {" + nodeFields + "} }"
 
 // promptFields is what a template needs from an issue: the issue now,
-// with its labels, relations both ways, sub-issues, attachments and
-// comments. nodeFields' `team { id key }` merges with `team { name }`.
-// About 360 complexity points an issue.
+// with its labels, relations both ways, sub-issues, attachments,
+// comments, and its project and milestone in full. nodeFields' `team { id
+// key }`, `project { name }` and `projectMilestone { name sortOrder }`
+// merge with the fields asked for here. See promptBatch for the cost.
 const promptFields = nodeFields + `
   team { name }
+  project {
+    id slugId url status { name type } health progress startDate targetDate
+    lead { name } teams(first: 20) { nodes { key } }
+    projectMilestones(first: 50) { nodes { name sortOrder targetDate progress status } }
+  }
+  projectMilestone { targetDate progress status }
   labels(first: 50) { nodes { name parent { name } } }
   relations(first: 50) { nodes { type relatedIssue { identifier title state { name } } } }
   inverseRelations(first: 50) { nodes { type issue { identifier title state { name } } } }

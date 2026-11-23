@@ -164,6 +164,15 @@
 #     .attachments  each .title .subtitle .url .source .created
 #     .threads      each .id .inline and .comments, each .id .author
 #                   .created .body .inline (oldest first)
+# .project and .milestone are names; .project_info and .milestone_info
+# are the whole thing, or null when the issue has none (so wrap them in
+# {{with .project_info}}...{{end}}):
+#     .project_info    .id .slug .name .url .status .status_type .health
+#                      (onTrack atRisk offTrack, "" if never set)
+#                      .progress (0 to 1) .start .target (dates) .lead
+#                      .teams (keys) .milestones (in the project's order)
+#     .milestone_info  .name .target .progress (0 to 1) .status (done
+#                      next overdue unstarted)
 # For JSON: {{json .}} is a value as JSON ({{json_indent .}} indented),
 # and {{dict "id" .id "title" .title}} and {{list 1 2}} build an object
 # and an array to hand it, e.g. one line of JSON per issue of a list:

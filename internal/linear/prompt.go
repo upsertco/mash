@@ -31,6 +31,71 @@ func (c *Client) Prompt(ctx context.Context, issueID string) (model.Prompt, erro
 // from a saved promptQuery answer.
 func DecodePrompt(body []byte) (model.Prompt, error) { return decodePrompt(body) }
 
+// projectNode is an issue's project: just the name in the list queries,
+// all of it in promptQuery.
+type projectNode struct {
+	Name   string `json:"name"`
+	ID     string `json:"id"`
+	SlugID string `json:"slugId"`
+	URL    string `json:"url"`
+	Status *struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	} `json:"status"`
+	Health     *string `json:"health"`
+	Progress   float64 `json:"progress"`
+	StartDate  *string `json:"startDate"`
+	TargetDate *string `json:"targetDate"`
+	Lead       *named  `json:"lead"`
+	Teams      struct {
+		Nodes []struct {
+			Key string `json:"key"`
+		} `json:"nodes"`
+	} `json:"teams"`
+	ProjectMilestones struct {
+		Nodes []milestoneNode `json:"nodes"`
+	} `json:"projectMilestones"`
+}
+
+// milestoneNode is a project milestone: name and order in the list
+// queries, all of it in promptQuery.
+type milestoneNode struct {
+	Name       string  `json:"name"`
+	SortOrder  float64 `json:"sortOrder"`
+	TargetDate *string `json:"targetDate"`
+	// 0 to 100, unlike a project's 0 to 1.
+	Progress float64 `json:"progress"`
+	Status   string  `json:"status"`
+}
+
+func (m milestoneNode) prompt() model.PromptMilestone {
+	return model.PromptMilestone{Name: m.Name, Target: deref(m.TargetDate), Progress: m.Progress / 100, Status: m.Status}
+}
+
+func (p *projectNode) prompt() *model.PromptProject {
+	out := &model.PromptProject{
+		ID: p.ID, Slug: p.SlugID, Name: p.Name, URL: p.URL,
+		Health: deref(p.Health), Progress: p.Progress,
+		Start: deref(p.StartDate), Target: deref(p.TargetDate),
+		Teams: []string{}, Milestones: []model.PromptMilestone{},
+	}
+	if p.Status != nil {
+		out.Status, out.StatusType = p.Status.Name, p.Status.Type
+	}
+	if p.Lead != nil {
+		out.Lead = p.Lead.nameOr("")
+	}
+	for _, t := range p.Teams.Nodes {
+		out.Teams = append(out.Teams, t.Key)
+	}
+	milestones := slices.Clone(p.ProjectMilestones.Nodes)
+	slices.SortStableFunc(milestones, func(a, b milestoneNode) int { return cmp.Compare(a.SortOrder, b.SortOrder) })
+	for _, m := range milestones {
+		out.Milestones = append(out.Milestones, m.prompt())
+	}
+	return out
+}
+
 type relNode struct {
 	Identifier string `json:"identifier"`
 	Title      string `json:"title"`
@@ -130,9 +195,12 @@ func decodePrompt(body []byte) (model.Prompt, error) {
 	return data.Issue.prompt(), nil
 }
 
-// promptBatch is how many issues Prompts asks for at once: Linear refuses
-// a query over about 10,000 complexity points, and each issue costs about
-// 360. A var so tests can make it small.
+// promptBatch is how many issues Prompts asks for at once. Linear refuses
+// a query over about 10,000 complexity points. A plain list of these
+// fields costs about 360 an issue (50 were refused), but filtered by id
+// Linear priced a batch at 564 whatever its size, up to 50 (measured
+// 2026-11-23); 20 keeps room if that changes. A var so tests can make it
+// small.
 var promptBatch = 20
 
 // Prompts is Prompt for many issues (uuids or identifiers), in the order
@@ -171,6 +239,13 @@ func (c *Client) Prompts(ctx context.Context, ids []string) ([]model.Prompt, err
 
 func (n *promptNode) prompt() model.Prompt {
 	p := model.Prompt{Issue: n.toIssue(), TeamName: n.Team.Name}
+	if n.Project != nil {
+		p.Project = n.Project.prompt()
+	}
+	if n.ProjectMilestone != nil {
+		m := n.ProjectMilestone.prompt()
+		p.Milestone = &m
+	}
 	for _, l := range n.Labels.Nodes {
 		label := model.PromptLabel{Name: l.Name}
 		if l.Parent != nil {

@@ -170,6 +170,36 @@ func TestDataHasTheListFields(t *testing.T) {
 	}
 }
 
+func TestDataProjectAndMilestoneInfo(t *testing.T) {
+	build := model.PromptMilestone{Name: "Build", Target: "2026-12-11", Progress: 0.5, Status: "unstarted"}
+	p := model.Prompt{
+		Issue: model.Issue{Project: "Innsist"},
+		Project: &model.PromptProject{
+			ID: "p1", Slug: "s1", Name: "Innsist", URL: "u", Status: "Implementation", StatusType: "started",
+			Health: "onTrack", Progress: 0.4, Start: "2026-10-09", Target: "2026-12-31", Lead: "Drew",
+			Teams: []string{"PMS"}, Milestones: []model.PromptMilestone{build},
+		},
+		Milestone: &build,
+	}
+	s := mustLoad(t, "", Entry{Name: "t", Text: `{{json .project_info}} {{json .milestone_info}} {{.project}}`})
+	out := mustRender(t, s, "t", p)
+	want := `{"health":"onTrack","id":"p1","lead":"Drew",` +
+		`"milestones":[{"name":"Build","progress":0.5,"status":"unstarted","target":"2026-12-11"}],` +
+		`"name":"Innsist","progress":0.4,"slug":"s1","start":"2026-10-09","status":"Implementation",` +
+		`"status_type":"started","target":"2026-12-31","teams":["PMS"],"url":"u"} ` +
+		`{"name":"Build","progress":0.5,"status":"unstarted","target":"2026-12-11"} Innsist`
+	if out != want {
+		t.Fatalf("got  %s\nwant %s", out, want)
+	}
+}
+
+func TestDataWithoutAProjectIsNull(t *testing.T) {
+	s := mustLoad(t, "", Entry{Name: "t", Text: `{{json .project_info}} {{json .milestone_info}}{{with .project_info}}never{{end}}`})
+	if out := mustRender(t, s, "t", sample); out != "null null" {
+		t.Fatalf("got %q", out)
+	}
+}
+
 func TestDataPriorityNamesAndNoMilestone(t *testing.T) {
 	for p, name := range map[uint8]string{0: "none", 1: "urgent", 2: "high", 3: "medium", 4: "low"} {
 		d := Data(model.Prompt{Issue: model.Issue{Priority: p}})

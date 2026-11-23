@@ -143,6 +143,52 @@ func TestPromptSubIssuesKeepAPIOrder(t *testing.T) {
 	}
 }
 
+func TestPromptProjectAndMilestone(t *testing.T) {
+	p := mustPrompt(t, `,"project":{"id":"p1","slugId":"261b70359f46","name":"Innsist","url":"https://linear.app/acme/project/innsist-261b70359f46",
+	    "status":{"name":"Implementation","type":"started"},"health":"onTrack","progress":0.4,
+	    "startDate":"2026-10-09","targetDate":"2026-12-31","lead":{"name":"Drew"},
+	    "teams":{"nodes":[{"key":"PMS"},{"key":"INT"}]},
+	    "projectMilestones":{"nodes":[
+	      {"name":"QA","targetDate":"2026-12-18","progress":0,"status":"unstarted","sortOrder":3},
+	      {"name":"Design","targetDate":null,"progress":100,"status":"done","sortOrder":1},
+	      {"name":"Build","targetDate":"2026-12-11","progress":42.86,"status":"unstarted","sortOrder":2}]}},
+	  "projectMilestone":{"name":"Build","sortOrder":2,"targetDate":"2026-12-11","progress":42.86,"status":"unstarted"}`)
+	if p.Issue.Project != "Innsist" || p.Issue.Milestone == nil || p.Issue.Milestone.Name != "Build" {
+		t.Fatalf("issue = %+v", p.Issue)
+	}
+	build := model.PromptMilestone{Name: "Build", Target: "2026-12-11", Progress: 0.4286, Status: "unstarted"}
+	want := &model.PromptProject{
+		ID: "p1", Slug: "261b70359f46", Name: "Innsist", URL: "https://linear.app/acme/project/innsist-261b70359f46",
+		Status: "Implementation", StatusType: "started", Health: "onTrack", Progress: 0.4,
+		Start: "2026-10-09", Target: "2026-12-31", Lead: "Drew", Teams: []string{"PMS", "INT"},
+		// The project's own milestone order; progress 0 to 1 like the project's.
+		Milestones: []model.PromptMilestone{
+			{Name: "Design", Progress: 1, Status: "done"},
+			build,
+			{Name: "QA", Target: "2026-12-18", Status: "unstarted"},
+		},
+	}
+	if !reflect.DeepEqual(p.Project, want) {
+		t.Fatalf("project = %+v", p.Project)
+	}
+	if !reflect.DeepEqual(p.Milestone, &build) {
+		t.Fatalf("milestone = %+v", p.Milestone)
+	}
+}
+
+func TestPromptWithoutAProject(t *testing.T) {
+	p := mustPrompt(t, `,"project":null,"projectMilestone":null`)
+	if p.Project != nil || p.Milestone != nil {
+		t.Fatalf("project %+v, milestone %+v", p.Project, p.Milestone)
+	}
+	// A project with no lead, health or dates.
+	p = mustPrompt(t, `,"project":{"id":"p1","slugId":"s","name":"N","url":"u","status":{"name":"Backlog","type":"backlog"},
+	    "health":null,"progress":0,"startDate":null,"targetDate":null,"lead":null,"teams":{"nodes":[]},"projectMilestones":{"nodes":[]}}`)
+	if p.Project == nil || p.Project.Lead != "" || p.Project.Health != "" || p.Project.Target != "" || p.Project.Teams == nil || p.Project.Milestones == nil {
+		t.Fatalf("project = %+v", p.Project)
+	}
+}
+
 func TestPromptIssueNotFound(t *testing.T) {
 	_, err := decodePrompt([]byte(`{"data":{"issue":null}}`))
 	var e *Error

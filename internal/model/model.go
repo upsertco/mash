@@ -522,6 +522,35 @@ type Prompt struct {
 	Attachments []PromptAttachment
 	// Top-level comments, oldest first, each with its replies.
 	Threads []PromptThread
+	// The issue's project and milestone in full; nil when it has none.
+	Project   *PromptProject
+	Milestone *PromptMilestone
+}
+
+// PromptProject is a project as a template sees it. Dates are
+// "YYYY-MM-DD", "" when not set; Progress is 0 to 1.
+type PromptProject struct {
+	ID, Slug, Name, URL string
+	// The project status's name ("Implementation") and its type
+	// (backlog, planned, started, paused, completed, canceled).
+	Status, StatusType string
+	// onTrack, atRisk, offTrack; "" when no update has set it.
+	Health        string
+	Progress      float64
+	Start, Target string
+	Lead          string
+	// Team keys.
+	Teams []string
+	// In the project's own order.
+	Milestones []PromptMilestone
+}
+
+// PromptMilestone is a project milestone. Progress is 0 to 1.
+type PromptMilestone struct {
+	Name, Target string
+	Progress     float64
+	// Linear's milestone status: done, next, overdue, unstarted.
+	Status string
 }
 
 // PromptLabel is a label; Group is its parent label's name, "" when it

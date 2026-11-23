@@ -34,6 +34,24 @@ func Data(p model.Prompt) map[string]any {
 	if i.Milestone != nil {
 		d["milestone"] = i.Milestone.Name
 	}
+	// The project and milestone in full: nil (JSON null, false to {{with}})
+	// when the issue has none.
+	d["project_info"], d["milestone_info"] = nil, nil
+	if pr := p.Project; pr != nil {
+		milestones := make([]map[string]any, len(pr.Milestones))
+		for k, m := range pr.Milestones {
+			milestones[k] = milestoneData(m)
+		}
+		d["project_info"] = map[string]any{
+			"id": pr.ID, "slug": pr.Slug, "name": pr.Name, "url": pr.URL,
+			"status": pr.Status, "status_type": pr.StatusType, "health": pr.Health,
+			"progress": pr.Progress, "start": pr.Start, "target": pr.Target,
+			"lead": pr.Lead, "teams": pr.Teams, "milestones": milestones,
+		}
+	}
+	if m := p.Milestone; m != nil {
+		d["milestone_info"] = milestoneData(*m)
+	}
 
 	labels := make([]map[string]any, len(p.Labels))
 	for k, l := range p.Labels {
@@ -70,6 +88,10 @@ func Data(p model.Prompt) map[string]any {
 	}
 	d["threads"] = threads
 	return d
+}
+
+func milestoneData(m model.PromptMilestone) map[string]any {
+	return map[string]any{"name": m.Name, "target": m.Target, "progress": m.Progress, "status": m.Status}
 }
 
 // priorityNames is Linear's priority scale by number (0 none … 4 low).
