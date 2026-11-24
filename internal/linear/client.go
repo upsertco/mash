@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/delianides/mash/internal/bookmarks"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/bookmarks"
+	"github.com/upsertco/mash/internal/model"
 )
 
 const (

@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/delianides/mash/internal/bookmarks"
-	"github.com/delianides/mash/internal/linear"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/bookmarks"
+	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // bookmarked is a harness with a Bookmarks tab (file in a temp dir) and

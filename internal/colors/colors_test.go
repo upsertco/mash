@@ -3,7 +3,7 @@ package colors
 import (
 	"testing"
 
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/model"
 )
 
 func TestParseHex(t *testing.T) {

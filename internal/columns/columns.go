@@ -10,8 +10,8 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/delianides/mash/internal/issuesort"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/issuesort"
+	"github.com/upsertco/mash/internal/model"
 )
 
 const (

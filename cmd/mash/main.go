@@ -10,11 +10,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/mash/internal/app"
-	"github.com/delianides/mash/internal/config"
-	"github.com/delianides/mash/internal/images"
-	"github.com/delianides/mash/internal/linear"
-	"github.com/delianides/mash/internal/tabs"
+	"github.com/upsertco/mash/internal/app"
+	"github.com/upsertco/mash/internal/config"
+	"github.com/upsertco/mash/internal/images"
+	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/tabs"
 )
 
 const usage = `mash - a terminal launchpad for your Linear issues

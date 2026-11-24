@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // templateRun loads issue 7 with cfg's extra TOML and the given template

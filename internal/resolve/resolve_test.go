@@ -4,9 +4,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/delianides/mash/internal/action"
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/picker"
+	"github.com/upsertco/mash/internal/action"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/picker"
 )
 
 var teams = []model.Team{

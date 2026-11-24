@@ -10,13 +10,13 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/delianides/mash/internal/action"
-	"github.com/delianides/mash/internal/config"
-	"github.com/delianides/mash/internal/issuesort"
-	"github.com/delianides/mash/internal/linear"
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/resolve"
-	"github.com/delianides/mash/internal/tabs"
+	"github.com/upsertco/mash/internal/action"
+	"github.com/upsertco/mash/internal/config"
+	"github.com/upsertco/mash/internal/issuesort"
+	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/resolve"
+	"github.com/upsertco/mash/internal/tabs"
 )
 
 func TestLastLine(t *testing.T) {

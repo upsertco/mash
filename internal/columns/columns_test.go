@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // 2026-11-04T12:00:00Z

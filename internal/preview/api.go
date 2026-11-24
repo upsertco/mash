@@ -15,8 +15,8 @@ package preview
 import (
 	"time"
 
-	"github.com/delianides/mash/internal/images"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/images"
+	"github.com/upsertco/mash/internal/model"
 )
 
 type ImageState int

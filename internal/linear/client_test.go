@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // fakeLinear answers every request with the next of its replies (repeating

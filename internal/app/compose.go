@@ -10,9 +10,9 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/delianides/mash/internal/mention"
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/preview"
+	"github.com/upsertco/mash/internal/mention"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/preview"
 )
 
 // The comment box (mode compose): a text box over the list, with the

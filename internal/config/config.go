@@ -14,11 +14,11 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/BurntSushi/toml"
 
-	"github.com/delianides/mash/internal/action"
-	"github.com/delianides/mash/internal/emoji"
-	"github.com/delianides/mash/internal/keys"
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/prompt"
+	"github.com/upsertco/mash/internal/action"
+	"github.com/upsertco/mash/internal/emoji"
+	"github.com/upsertco/mash/internal/keys"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/prompt"
 )
 
 // Sample is a commented example config, printed by `mash --print-config`.

@@ -7,12 +7,12 @@ import (
 	"io"
 	"strings"
 
-	"github.com/delianides/mash/internal/config"
-	"github.com/delianides/mash/internal/issuesort"
-	"github.com/delianides/mash/internal/linear"
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/prompt"
-	"github.com/delianides/mash/internal/tabs"
+	"github.com/upsertco/mash/internal/config"
+	"github.com/upsertco/mash/internal/issuesort"
+	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/prompt"
+	"github.com/upsertco/mash/internal/tabs"
 )
 
 // reader is what show and list ask of Linear. Neither changes anything.

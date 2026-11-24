@@ -9,11 +9,11 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/delianides/mash/internal/columns"
-	"github.com/delianides/mash/internal/issuesort"
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/picker"
-	"github.com/delianides/mash/internal/preview"
+	"github.com/upsertco/mash/internal/columns"
+	"github.com/upsertco/mash/internal/issuesort"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/picker"
+	"github.com/upsertco/mash/internal/preview"
 )
 
 // 256-color palette indices; they read well on dark terminals.

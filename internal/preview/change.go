@@ -4,8 +4,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/delianides/mash/internal/issuesort"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/issuesort"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // changeText is what someone did, to follow their name: " added label Bug".

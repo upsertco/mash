@@ -1,4 +1,4 @@
-module github.com/delianides/mash
+module github.com/upsertco/mash
 
 go 1.27.3
 

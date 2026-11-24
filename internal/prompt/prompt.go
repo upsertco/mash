@@ -22,7 +22,7 @@ import (
 	"text/template"
 	"text/template/parse"
 
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/model"
 )
 
 //go:embed builtin.tmpl

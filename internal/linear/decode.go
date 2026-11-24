@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/delianides/mash/internal/colors"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/colors"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // Decoding is split from the HTTP calls so it can be tested against

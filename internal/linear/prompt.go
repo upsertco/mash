@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // Prompt is what a template needs from the issue (uuid or identifier),

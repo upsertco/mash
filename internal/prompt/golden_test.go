@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/mash/internal/linear"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // testdata/pms.json is a promptQuery answer and testdata/pms.txt what

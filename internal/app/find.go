@@ -9,11 +9,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/mash/internal/fuzzy"
-	"github.com/delianides/mash/internal/linear"
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/preview"
-	"github.com/delianides/mash/internal/resolve"
+	"github.com/upsertco/mash/internal/fuzzy"
+	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/preview"
+	"github.com/upsertco/mash/internal/resolve"
 )
 
 // The search box (F, mode find): type words and/or issue IDs, and the

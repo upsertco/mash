@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/prompt"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/prompt"
 )
 
 // Describe is a one-line summary of steps for the action menu.

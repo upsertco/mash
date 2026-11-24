@@ -1,11 +1,11 @@
 package app
 
 import (
-	"github.com/delianides/mash/internal/filter"
-	"github.com/delianides/mash/internal/issuesort"
-	"github.com/delianides/mash/internal/linear"
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/tabs"
+	"github.com/upsertco/mash/internal/filter"
+	"github.com/upsertco/mash/internal/issuesort"
+	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/tabs"
 )
 
 type tabState int

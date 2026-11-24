@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/model"
 )
 
 func render(t *testing.T, text string, p model.Prompt) (string, error) {

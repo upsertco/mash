@@ -6,8 +6,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/preview"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/preview"
 )
 
 // activityPause is how long the selection must rest on an issue before its

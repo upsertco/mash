@@ -8,8 +8,8 @@ import (
 	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
 
-	"github.com/delianides/mash/internal/images"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/images"
+	"github.com/upsertco/mash/internal/model"
 )
 
 var testNow = time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)

@@ -4,8 +4,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/delianides/mash/internal/colors"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/colors"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // historyNode is one entry of an issue's history. Linear fills in only the

@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // promptBody wraps issue fields (JSON, without braces) in a promptQuery

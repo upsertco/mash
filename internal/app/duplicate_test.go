@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // withDuplicateStatus gives PMS a Duplicate status.

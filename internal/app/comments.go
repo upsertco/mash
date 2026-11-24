@@ -10,10 +10,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/mash/internal/columns"
-	"github.com/delianides/mash/internal/draft"
-	"github.com/delianides/mash/internal/mention"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/columns"
+	"github.com/upsertco/mash/internal/draft"
+	"github.com/upsertco/mash/internal/mention"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // maxCommentFile is the most of the edited file read back.

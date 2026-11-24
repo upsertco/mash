@@ -17,10 +17,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/delianides/mash/internal/images"
-	"github.com/delianides/mash/internal/linear"
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/preview"
+	"github.com/upsertco/mash/internal/images"
+	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/preview"
 )
 
 func TestPasteGoesIntoTheFilterMenuAndPicker(t *testing.T) {

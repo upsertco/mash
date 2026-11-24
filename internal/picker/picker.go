@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/delianides/mash/internal/filter"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/filter"
+	"github.com/upsertco/mash/internal/model"
 )
 
 type Kind int

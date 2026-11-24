@@ -3,9 +3,9 @@ package app
 import (
 	"context"
 
-	"github.com/delianides/mash/internal/images"
-	"github.com/delianides/mash/internal/linear"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/images"
+	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // Client is what the app asks of Linear. *linear.Client is the real one;

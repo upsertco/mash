@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/delianides/mash/internal/action"
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/prompt"
+	"github.com/upsertco/mash/internal/action"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/prompt"
 )
 
 // renderTemplates is the text of each template the commands use, by name,

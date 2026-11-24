@@ -5,9 +5,9 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/delianides/mash/internal/colors"
-	"github.com/delianides/mash/internal/issuesort"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/colors"
+	"github.com/upsertco/mash/internal/issuesort"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // Colors shared with the list (package app draws with these too).

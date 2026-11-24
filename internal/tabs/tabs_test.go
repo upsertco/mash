@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/mash/internal/config"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/config"
+	"github.com/upsertco/mash/internal/model"
 )
 
 var favs = []model.Favorite{

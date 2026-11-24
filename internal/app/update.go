@@ -9,9 +9,9 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/mash/internal/images"
-	"github.com/delianides/mash/internal/keys"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/images"
+	"github.com/upsertco/mash/internal/keys"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // Update handles one message, then lays out what the next frame needs

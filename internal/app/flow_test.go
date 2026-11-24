@@ -17,8 +17,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/delianides/mash/internal/linear"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/model"
 )
 
 func TestTheListLoadsAndTheSelectionMoves(t *testing.T) {

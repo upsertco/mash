@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/model"
 )
 
 var sample = model.Issue{

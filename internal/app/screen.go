@@ -7,7 +7,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/delianides/mash/internal/preview"
+	"github.com/upsertco/mash/internal/preview"
 )
 
 // screen is one frame being drawn: a cell canvas the regions and boxes

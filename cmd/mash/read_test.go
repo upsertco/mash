@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/delianides/mash/internal/config"
-	"github.com/delianides/mash/internal/linear"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/config"
+	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // readClient serves show and list from fixed answers, and records the

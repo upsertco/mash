@@ -5,7 +5,7 @@ package filter
 import (
 	"strings"
 
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // Matches reports whether issue shows query in its identifier, title,

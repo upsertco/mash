@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/model"
 )
 
 // Row is one line of the list: an issue, or a group header above some

@@ -11,9 +11,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/mash/internal/action"
-	"github.com/delianides/mash/internal/emoji"
-	"github.com/delianides/mash/internal/model"
+	"github.com/upsertco/mash/internal/action"
+	"github.com/upsertco/mash/internal/emoji"
+	"github.com/upsertco/mash/internal/model"
 )
 
 func parseOK(t *testing.T, src string) Config {

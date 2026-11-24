@@ -12,15 +12,15 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/delianides/mash/internal/action"
-	"github.com/delianides/mash/internal/bookmarks"
-	"github.com/delianides/mash/internal/config"
-	"github.com/delianides/mash/internal/fuzzy"
-	"github.com/delianides/mash/internal/linear"
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/picker"
-	"github.com/delianides/mash/internal/prompt"
-	"github.com/delianides/mash/internal/resolve"
+	"github.com/upsertco/mash/internal/action"
+	"github.com/upsertco/mash/internal/bookmarks"
+	"github.com/upsertco/mash/internal/config"
+	"github.com/upsertco/mash/internal/fuzzy"
+	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/picker"
+	"github.com/upsertco/mash/internal/prompt"
+	"github.com/upsertco/mash/internal/resolve"
 )
 
 // A run goes: fetch the issue as it is now → resolve its steps, loading

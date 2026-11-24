@@ -18,16 +18,16 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/atotto/clipboard"
 
-	"github.com/delianides/mash/internal/action"
-	"github.com/delianides/mash/internal/config"
-	"github.com/delianides/mash/internal/draft"
-	"github.com/delianides/mash/internal/images"
-	"github.com/delianides/mash/internal/mention"
-	"github.com/delianides/mash/internal/model"
-	"github.com/delianides/mash/internal/picker"
-	"github.com/delianides/mash/internal/preview"
-	"github.com/delianides/mash/internal/resolve"
-	"github.com/delianides/mash/internal/tabs"
+	"github.com/upsertco/mash/internal/action"
+	"github.com/upsertco/mash/internal/config"
+	"github.com/upsertco/mash/internal/draft"
+	"github.com/upsertco/mash/internal/images"
+	"github.com/upsertco/mash/internal/mention"
+	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/picker"
+	"github.com/upsertco/mash/internal/preview"
+	"github.com/upsertco/mash/internal/resolve"
+	"github.com/upsertco/mash/internal/tabs"
 )
 
 type mode int
