@@ -1,0 +1,152 @@
+# mash
+
+A terminal launchpad for your Linear issues. Named for M\*A\*S\*H, where
+triage comes first.
+
+mash shows your Linear issues in tabs: My Issues, your Linear favorites
+(views and projects), any views or projects you add in config, and your
+bookmarks. Pick an issue to read it in a preview pane, with its
+description, images, activity and comment threads. Then act on it without
+leaving the terminal: change its status, team, assignee or labels; comment,
+reply or react; or run your own actions, which can be shell commands that
+get the issue's details.
+
+From the command line, `mash show` and `mash list` print issues through Go
+templates (JSON by default), so scripts and agents can read them too.
+
+## Install
+
+Needs Go 1.27.3 or newer.
+
+```sh
+git clone git@github.com:upsertco/mash.git
+cd mash
+make install          # builds and installs to ~/.local/bin/mash
+```
+
+or, since the repo is private:
+
+```sh
+GOPRIVATE=github.com/upsertco/* go install github.com/upsertco/mash/cmd/mash@latest
+```
+
+mash needs a personal API key, made in Linear's settings, in
+`LINEAR_API_KEY`:
+
+```sh
+export LINEAR_API_KEY=lin_api_...
+```
+
+Images in the preview need a terminal that draws kitty graphics
+placeholders: kitty, Ghostty (or cmux) or Rex, and not inside tmux or
+screen. Elsewhere the preview leaves images out.
+
+## Use
+
+```
+mash                 open the TUI
+mash PMS-123         open the TUI on one issue, full screen (an issue's URL works too)
+mash --list          print each tab and its issues, without the TUI
+mash --print-config  print a commented sample config
+```
+
+### Keys
+
+| Key | Does |
+|-----|------|
+| `j` `k` / `↑` `↓` | move |
+| `pgdn` `pgup` | page the list |
+| `ctrl-d` `ctrl-u` | scroll the preview |
+| `g` `G` | top, bottom |
+| `[` `]` `h` `l` `tab` | previous, next tab |
+| `1`–`9` | jump to a tab |
+| `/` | filter this tab (enter keeps it, esc clears it) |
+| `F` | search the whole workspace by words or ID |
+| `s` | next sort: Linear, SLA, milestone, priority, updated |
+| `p` | show or hide the preview |
+| `enter` | full-screen preview (esc goes back) |
+| `space` | actions menu (type to search, enter runs) |
+| `r` | refresh this tab |
+| `?` | help |
+| `q` `ctrl-c` | quit |
+
+Default action keys, which you can rebind:
+
+| Key | Action |
+|-----|--------|
+| `a` | assign |
+| `S` | status |
+| `T` | move to another team |
+| `c` | comment |
+| `R` | reply to a comment |
+| `e` | react to a comment |
+| `b` | bookmark |
+
+Actions that change Linear show a summary of what they'll do and ask
+before sending it.
+
+## Command line
+
+`show` and `list` only read from Linear, and print nothing but the result.
+
+```sh
+mash show PMS-123                    # one issue, as JSON
+mash show PMS-123 -t agent | pbcopy  # Linear's "copy context for agent" prompt
+mash list me                         # My Issues, as JSON
+mash list "Unblocked Triage"         # a tab, by name
+mash list https://linear.app/acme/project/big-launch-0a1b2c3d4e5f
+```
+
+`list` takes a tab's name, `me`, `bookmarks`, or a view's or project's URL,
+slug or id, and prints its issues in the order the TUI shows them. Each
+issue has the same shape as `show`'s, including its project and milestone.
+
+`-t NAME` picks the template: `json` (the default), `agent`, or one of your
+own.
+
+## Config
+
+Config lives at `~/.config/mash/config.toml` (or
+`$XDG_CONFIG_HOME/mash/config.toml`). Every setting is optional. Run
+`mash --print-config` for a commented sample covering all of them:
+
+- **tabs:** add views or projects, and set their order, which to hide,
+  their columns and their sort
+- **actions:** steps that change the issue (status, team, labels,
+  assignee, priority) or run a shell command with the issue's details,
+  such as `open {{url}}` or `git switch {{branch}}`
+- **keybindings:** bind your actions to keys
+- **templates:** Go `text/template` files in `templates/` beside the
+  config, used by actions (`{{template.NAME}}`) and by `show`/`list`
+  (`-t NAME`)
+- **refresh, preview and activity:** how often to refresh, whether the
+  preview starts open, and which changes the activity list shows
+
+Bookmarks are kept only on your machine, in `bookmarks` beside the config:
+one issue id per line.
+
+A minimal config:
+
+```toml
+order = ["My Issues", "Unblocked Triage"]
+refresh_seconds = 120
+
+[[actions]]
+slug = "copy-prompt"
+command = "printf %s {{template.agent}} | pbcopy"
+
+[[keybindings]]
+key = "ctrl+p"
+action = "copy-prompt"
+```
+
+## Develop
+
+```sh
+make          # build ./mash
+make test     # go vet, then the tests with the race detector
+make install  # build and copy to ~/.local/bin
+```
+
+Built with [Bubble Tea](https://github.com/charmbracelet/bubbletea) and
+Linear's GraphQL API.
