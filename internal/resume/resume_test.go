@@ -1,6 +1,9 @@
 package resume
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -96,25 +99,60 @@ func TestTheLongestCommandATerminalHasToTakeIsReported(t *testing.T) {
 	}
 }
 
-func TestCommandNamesTheProgramTheWayItWasStarted(t *testing.T) {
-	exe := func() (string, error) { return "/work/mash/bin/mash", nil }
+func TestCommandNamesTheProgramByNameWhenPATHLeadsToIt(t *testing.T) {
+	// This mash, a link to it on PATH, and another mash altogether.
+	dir := t.TempDir()
+	this := filepath.Join(dir, "work", "mash")
+	linked := filepath.Join(dir, "bin", "mash")
+	other := filepath.Join(dir, "other", "mash")
+	for _, path := range []string{this, linked, other} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{this, other} {
+		if err := os.WriteFile(path, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(this, linked); err != nil {
+		t.Fatal(err)
+	}
+	exe := func() (string, error) { return this, nil }
+	onPATH := func(path string) func(string) (string, error) {
+		return func(string) (string, error) { return path, nil }
+	}
+	notOnPATH := func(string) (string, error) { return "", errors.New("not found") }
+	unused := func(string) (string, error) {
+		t.Error("looked on PATH for a program that was started by name")
+		return "", nil
+	}
+
 	tests := []struct {
-		name string
-		arg0 string
-		args []string
-		want []string
+		name     string
+		arg0     string
+		lookPath func(string) (string, error)
+		args     []string
+		want     []string
 	}{
-		{"found on PATH", "mash", nil, []string{"mash"}},
-		{"found on PATH, on an issue", "mash", []string{"PMS-123"}, []string{"mash", "PMS-123"}},
-		{"started by a relative path", "./bin/mash", nil, []string{"/work/mash/bin/mash"}},
-		{"started by a full path", "/work/mash/bin/mash", []string{"PMS-123"}, []string{"/work/mash/bin/mash", "PMS-123"}},
+		{"started by name", "mash", unused, nil, []string{"mash"}},
+		{"started by name, on an issue", "mash", unused, []string{"PMS-123"}, []string{"mash", "PMS-123"}},
+		{"started by a path PATH also leads to", this, onPATH(this), []string{"--issue", "PMS-123"}, []string{"mash", "--issue", "PMS-123"}},
+		{"started by a path PATH links to", "./work/mash", onPATH(linked), nil, []string{"mash"}},
+		{"started by a path, another mash on PATH", this, onPATH(other), []string{"PMS-123"}, []string{this, "PMS-123"}},
+		{"started by a path, none on PATH", "./work/mash", notOnPATH, nil, []string{this}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := Command(tt.arg0, exe, tt.args...)
+			got := Command(tt.arg0, exe, tt.lookPath, tt.args...)
 			if strings.Join(got, "\x00") != strings.Join(tt.want, "\x00") {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
+	}
+
+	noExe := func() (string, error) { return "", errors.New("unknown") }
+	if got := Command("./work/mash", noExe, onPATH(this)); got != nil {
+		t.Errorf("a program that can't be named: got %q", got)
 	}
 }

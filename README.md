@@ -46,16 +46,29 @@ screen. Elsewhere the preview leaves images out.
 mash tells the terminal how to start it again, with the
 [Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume)
 (OSC 7577). A terminal that supports it can then bring mash back after the
-terminal itself restarts: on the list, or on the issue it was opened with
-(`mash PMS-123`). A mash you quit stays gone.
+terminal itself restarts: on the list, or on the issue it was opened with.
+A mash you quit stays gone.
 
 Rex supports it from server 0.1.0-preview.25, and only resumes commands it
-is told to trust, in its `init.lua`:
+is told to trust, with a
+[resume rule](https://www.superlogical.com/rex/docs/customize/resume-rules)
+in its `init.lua`:
 
 ```lua
-rex.set("resume.trust.mash", { command = { "mash" } })
-rex.set("resume.trust.mash-issue", { command = { "mash", rex.match.name } })
+rex.set("resume.trust.mash", {
+  command = { "mash" },
+  flags = { ["--issue"] = { "keep", values = 1 } },
+})
 ```
+
+That rule brings back `mash` and `mash --issue PMS-123`. Where mash should
+come back on its issue, open it with `--issue`: Rex 0.1.0-preview.25 has no
+rule that trusts the shorter `mash PMS-123`, so a mash started that way
+comes back as a shell.
+
+The rule names the command `mash`, so mash has to be on your `PATH`. A mash
+that `PATH` doesn't lead to reports its full path, and needs a rule with
+that path as its command.
 
 The mash that comes back starts in a new shell's environment, so
 `LINEAR_API_KEY` has to come from your shell's startup files.
@@ -65,6 +78,7 @@ The mash that comes back starts in a new shell's environment, so
 ```
 mash                 open the TUI
 mash PMS-123         open the TUI on one issue, full screen (an issue's URL works too)
+mash --issue PMS-123 the same, in the form a terminal can bring back after a restart
 mash --list          print each tab and its issues, without the TUI
 mash --print-config  print a commented sample config
 ```

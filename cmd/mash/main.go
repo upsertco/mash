@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -28,7 +29,9 @@ Usage: mash [option] [ISSUE]
   (no option)      open the TUI
   ISSUE            open the TUI on one issue, full screen: PMS-123 or its
                    Linear URL (esc goes back to the list)
-  --list           print each tab and its issues, without the TUI
+  --issue ISSUE    the same, as an option: the form a terminal can be told
+                   to trust when it brings mash back after a restart
+  --list          print each tab and its issues, without the TUI
   --print-config   print a commented sample config
   --help           show this help
 
@@ -53,19 +56,26 @@ func main() {
 	// inherit it, or they could have the terminal run something else.
 	token := os.Getenv(resume.TokenEnv)
 	os.Unsetenv(resume.TokenEnv)
-	tui := func(client *linear.Client, cfg config.Config, openIssue string) error {
-		return runTUI(client, cfg, openIssue, token)
+	tui := func(client *linear.Client, cfg config.Config, openIssue string, again []string) error {
+		return runTUI(client, cfg, openIssue, again, token)
 	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv, tui))
 }
 
-// tuiFunc runs the full-screen app; a seam so run can be tested.
-type tuiFunc func(client *linear.Client, cfg config.Config, openIssue string) error
+// tuiFunc runs the full-screen app; a seam so run can be tested. again is
+// the arguments that open it the same way another time.
+type tuiFunc func(client *linear.Client, cfg config.Config, openIssue string, again []string) error
 
 // args is what the command line asked for.
 type args struct {
 	help, printConfig, list bool
 	openIssue               string
+	// The arguments that open the TUI on openIssue again, for the terminal
+	// to bring mash back with. An issue given with --issue is kept exactly
+	// as it was typed: a terminal compares the options a program says to
+	// start it with against the ones it was started with (Rex does), and
+	// won't bring it back when they differ.
+	again []string
 	// "show" or "list", with what to show or list and the template.
 	command, target, template string
 }
@@ -77,26 +87,45 @@ func parseArgs(argv []string) (args, string) {
 		return parseRead(argv[0], argv[1:])
 	}
 	var a args
-	for _, arg := range argv {
-		switch arg {
-		case "--help", "-h":
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		// The issue to open, and the arguments that named it.
+		var ref string
+		var given []string
+		switch {
+		case arg == "--help" || arg == "-h":
 			a.help = true
 			return a, ""
-		case "--print-config":
+		case arg == "--print-config":
 			a.printConfig = true
 			return a, ""
-		case "--list":
+		case arg == "--list":
 			a.list = true
+			continue
+		case arg == "--issue":
+			if i+1 >= len(argv) {
+				return a, "mash: --issue needs an issue (like PMS-123)\n"
+			}
+			i++
+			ref, given = argv[i], []string{arg, argv[i]}
+		case strings.HasPrefix(arg, "--issue="):
+			ref, given = strings.TrimPrefix(arg, "--issue="), []string{arg}
 		default:
-			id, ok := linear.IssueRef(arg)
-			if !ok {
-				return a, fmt.Sprintf("mash: %s isn't an option or an issue (like PMS-123)\n\n%s", arg, usage)
-			}
-			if a.openIssue != "" {
-				return a, "mash: give one issue at a time\n"
-			}
-			a.openIssue = id
+			ref = arg
 		}
+		id, ok := linear.IssueRef(ref)
+		switch {
+		case !ok && given != nil:
+			return a, fmt.Sprintf("mash: --issue needs an issue (like PMS-123), not %q\n", ref)
+		case !ok:
+			return a, fmt.Sprintf("mash: %s isn't an option or an issue (like PMS-123)\n\n%s", arg, usage)
+		case a.openIssue != "":
+			return a, "mash: give one issue at a time\n"
+		}
+		if given == nil {
+			given = []string{id}
+		}
+		a.openIssue, a.again = id, given
 	}
 	return a, ""
 }
@@ -201,7 +230,7 @@ and export it, e.g. `+"`export LINEAR_API_KEY=lin_api_...`"+`.
 		}
 		return listTabs(context.Background(), client, cfg, stdout, stderr)
 	}
-	if err := tui(client, cfg, a.openIssue); err != nil {
+	if err := tui(client, cfg, a.openIssue, a.again); err != nil {
 		fmt.Fprintf(stderr, "mash: %s\n", err)
 		return 1
 	}
@@ -244,9 +273,10 @@ func listTabs(ctx context.Context, client app.Client, cfg config.Config, out, st
 	return 0
 }
 
-// runTUI runs the app. token is the terminal's resume token, "" when the
+// runTUI runs the app. again is the arguments that open it the same way
+// another time, and token is the terminal's resume token, "" when the
 // terminal can't bring programs back.
-func runTUI(client *linear.Client, cfg config.Config, openIssue, token string) error {
+func runTUI(client *linear.Client, cfg config.Config, openIssue string, again []string, token string) error {
 	cell, ok := images.CellSizeFromTTY(os.Stdout.Fd())
 	if !ok {
 		cell = images.DefaultCellSize
@@ -264,11 +294,7 @@ func runTUI(client *linear.Client, cfg config.Config, openIssue, token string) e
 	if token != "" {
 		// Tell the terminal how to start this mash again, on the same
 		// issue, so it can bring mash back after the terminal restarts.
-		var on []string
-		if openIssue != "" {
-			on = []string{openIssue}
-		}
-		argv := resume.Command(os.Args[0], os.Executable, on...)
+		argv := resume.Command(os.Args[0], os.Executable, exec.LookPath, again...)
 		if report, err := resume.Report(token, os.Getpid(), time.Now(), argv); err == nil {
 			toTerminal(report)
 		}

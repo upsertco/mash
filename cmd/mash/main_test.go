@@ -18,7 +18,7 @@ func TestSampleConfigParses(t *testing.T) {
 }
 
 func noTUI(t *testing.T) tuiFunc {
-	return func(*linear.Client, config.Config, string) error {
+	return func(*linear.Client, config.Config, string, []string) error {
 		t.Fatal("the TUI started")
 		return nil
 	}
@@ -71,6 +71,47 @@ func TestAnIssueCanBeGivenByIdentifierOrURL(t *testing.T) {
 	a, _ := parseArgs([]string{"--list"})
 	if !a.list {
 		t.Error("--list")
+	}
+}
+
+func TestAnIssueCanBeGivenAsAnOption(t *testing.T) {
+	const url = "https://linear.app/acme/issue/PMS-9/some-title"
+	tests := []struct {
+		argv  []string
+		issue string
+		again []string
+	}{
+		// A bare issue is tidied for the terminal; an option's value is
+		// handed back exactly as it was typed.
+		{[]string{"pms-123"}, "PMS-123", []string{"PMS-123"}},
+		{[]string{url}, "PMS-9", []string{"PMS-9"}},
+		{[]string{"--issue", "pms-123"}, "PMS-123", []string{"--issue", "pms-123"}},
+		{[]string{"--issue=PMS-123"}, "PMS-123", []string{"--issue=PMS-123"}},
+		{[]string{"--issue", url}, "PMS-9", []string{"--issue", url}},
+		{nil, "", nil},
+	}
+	for _, tt := range tests {
+		a, bad := parseArgs(tt.argv)
+		if bad != "" || a.openIssue != tt.issue || strings.Join(a.again, " ") != strings.Join(tt.again, " ") {
+			t.Errorf("%q → issue %q, again %q (%q)", tt.argv, a.openIssue, a.again, bad)
+		}
+	}
+}
+
+func TestAnIssueOptionWithoutAnIssueExitsWithTwo(t *testing.T) {
+	for _, tt := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"--issue"}, "mash: --issue needs an issue (like PMS-123)\n"},
+		{[]string{"--issue", "bogus"}, "mash: --issue needs an issue (like PMS-123), not \"bogus\"\n"},
+		{[]string{"--issue="}, "mash: --issue needs an issue (like PMS-123), not \"\"\n"},
+		{[]string{"--issue", "PMS-1", "PMS-2"}, "mash: give one issue at a time\n"},
+	} {
+		code, _, errOut := runWith(t, nil, tt.argv...)
+		if code != 2 || errOut != tt.want {
+			t.Errorf("%q: code %d, stderr %q", tt.argv, code, errOut)
+		}
 	}
 }
 

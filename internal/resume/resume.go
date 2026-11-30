@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -30,22 +31,37 @@ const (
 	maxLength = 2048
 )
 
-// Command is what starts this program again: the name it was started
-// under when that was found on PATH, else its full path, and then args.
-// arg0 is os.Args[0] and executable is os.Executable. It is nil when the
-// program can't be named.
-func Command(arg0 string, executable func() (string, error), args ...string) []string {
-	program := arg0
-	if filepath.Base(arg0) != arg0 {
+// Command is what starts this program again: its name when PATH leads from
+// that name to this program, else its full path, and then args. The name
+// is preferred because it is what a terminal's trust rule is written for
+// (Rex's `command = { "mash" }` matches the name and never a path). arg0
+// is os.Args[0], executable is os.Executable and lookPath is exec.LookPath.
+// It is nil when the program can't be named.
+func Command(arg0 string, executable func() (string, error), lookPath func(string) (string, error), args ...string) []string {
+	name := filepath.Base(arg0)
+	program := name
+	if name != arg0 {
 		// Started by a path, so the name alone could start a different
 		// mash, or none.
 		path, err := executable()
 		if err != nil {
 			return nil
 		}
-		program = path
+		if found, err := lookPath(name); err != nil || !sameFile(found, path) {
+			program = path
+		}
 	}
 	return append([]string{program}, args...)
+}
+
+// sameFile is whether two paths lead to one file, through any links.
+func sameFile(a, b string) bool {
+	ia, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	ib, err := os.Stat(b)
+	return err == nil && os.SameFile(ia, ib)
 }
 
 // Report is the sequence that tells the terminal to run argv to bring the
