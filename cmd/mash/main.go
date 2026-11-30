@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/upsertco/mash/internal/config"
 	"github.com/upsertco/mash/internal/images"
 	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/resume"
 	"github.com/upsertco/mash/internal/tabs"
 )
 
@@ -46,7 +48,15 @@ Config: $XDG_CONFIG_HOME/mash/config.toml or ~/.config/mash/config.toml
 `
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv, runTUI))
+	// The token signs what mash tells the terminal to run after a restart.
+	// It is for mash alone: an action's command or the editor must not
+	// inherit it, or they could have the terminal run something else.
+	token := os.Getenv(resume.TokenEnv)
+	os.Unsetenv(resume.TokenEnv)
+	tui := func(client *linear.Client, cfg config.Config, openIssue string) error {
+		return runTUI(client, cfg, openIssue, token)
+	}
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv, tui))
 }
 
 // tuiFunc runs the full-screen app; a seam so run can be tested.
@@ -234,7 +244,9 @@ func listTabs(ctx context.Context, client app.Client, cfg config.Config, out, st
 	return 0
 }
 
-func runTUI(client *linear.Client, cfg config.Config, openIssue string) error {
+// runTUI runs the app. token is the terminal's resume token, "" when the
+// terminal can't bring programs back.
+func runTUI(client *linear.Client, cfg config.Config, openIssue, token string) error {
 	cell, ok := images.CellSizeFromTTY(os.Stdout.Fd())
 	if !ok {
 		cell = images.DefaultCellSize
@@ -249,6 +261,35 @@ func runTUI(client *linear.Client, cfg config.Config, openIssue string) error {
 			return images.CellSizeFromTTY(os.Stdout.Fd())
 		},
 	})
+	if token != "" {
+		// Tell the terminal how to start this mash again, on the same
+		// issue, so it can bring mash back after the terminal restarts.
+		var on []string
+		if openIssue != "" {
+			on = []string{openIssue}
+		}
+		argv := resume.Command(os.Args[0], os.Executable, on...)
+		if report, err := resume.Report(token, os.Getpid(), time.Now(), argv); err == nil {
+			toTerminal(report)
+		}
+	}
 	_, err := tea.NewProgram(m).Run()
+	if token != "" && err == nil && m.UserQuit() {
+		// The user is done with it, so it shouldn't come back. A mash that
+		// was killed or lost its terminal says nothing: that is how a
+		// terminal's restart looks from here.
+		toTerminal(resume.Clear(token, os.Getpid(), time.Now()))
+	}
 	return err
+}
+
+// toTerminal writes an escape sequence to the terminal itself, since
+// stdout may be going somewhere else. Without a terminal it does nothing.
+func toTerminal(seq string) {
+	tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0)
+	if err != nil {
+		return
+	}
+	defer tty.Close()
+	io.WriteString(tty, seq)
 }

@@ -91,12 +91,18 @@ func TestTheRefreshTimerRefreshesOnlyWhenCurrent(t *testing.T) {
 
 func TestQuitting(t *testing.T) {
 	h := loaded(t, testConfig(t, ""), issue(1, "A"))
+	if h.m.UserQuit() {
+		t.Fatal("the user hasn't quit yet")
+	}
 	h.keys("q")
 	if !h.quit {
 		t.Fatal("q didn't quit")
 	}
 	if h.m.ctx.Err() == nil {
 		t.Fatal("background work wasn't cancelled")
+	}
+	if !h.m.UserQuit() {
+		t.Fatal("q wasn't the user quitting")
 	}
 }
 

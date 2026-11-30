@@ -241,6 +241,10 @@ func New(ctx context.Context, opts Options) *Model {
 	return m
 }
 
+// UserQuit is whether the app ended because the user quit it (q or
+// ctrl+c), and not because it was killed or lost its terminal.
+func (m *Model) UserQuit() bool { return m.quitting }
+
 // Init shows the tabs we know about before favorites arrive, and starts
 // loading.
 func (m *Model) Init() tea.Cmd {

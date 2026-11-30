@@ -41,6 +41,25 @@ Images in the preview need a terminal that draws kitty graphics
 placeholders: kitty, Ghostty (or cmux) or Rex, and not inside tmux or
 screen. Elsewhere the preview leaves images out.
 
+### Coming back after a terminal restart
+
+mash tells the terminal how to start it again, with the
+[Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume)
+(OSC 7577). A terminal that supports it can then bring mash back after the
+terminal itself restarts: on the list, or on the issue it was opened with
+(`mash PMS-123`). A mash you quit stays gone.
+
+Rex supports it from server 0.1.0-preview.25, and only resumes commands it
+is told to trust, in its `init.lua`:
+
+```lua
+rex.set("resume.trust.mash", { command = { "mash" } })
+rex.set("resume.trust.mash-issue", { command = { "mash", rex.match.name } })
+```
+
+The mash that comes back starts in a new shell's environment, so
+`LINEAR_API_KEY` has to come from your shell's startup files.
+
 ## Use
 
 ```
