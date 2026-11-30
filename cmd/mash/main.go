@@ -31,7 +31,7 @@ Usage: mash [option] [ISSUE]
                    Linear URL (esc goes back to the list)
   --issue ISSUE    the same, as an option: the form a terminal can be told
                    to trust when it brings mash back after a restart
-  --list          print each tab and its issues, without the TUI
+  --list           print each tab and its issues, without the TUI
   --print-config   print a commented sample config
   --help           show this help
 
