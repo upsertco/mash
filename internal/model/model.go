@@ -7,7 +7,10 @@
 //   - Favorite, so linear needn't import tabs.
 package model
 
-import "slices"
+import (
+	"slices"
+	"time"
+)
 
 // RGB is a color as red, green, blue.
 type RGB [3]uint8
@@ -154,7 +157,9 @@ type IssueNow struct {
 	// "" when unassigned.
 	AssigneeID string
 	Priority   uint8
-	Current    IssueLabels
+	// When the SLA runs out, as Issue.SLABreachesAt; "" when there's none.
+	SLABreachesAt string
+	Current       IssueLabels
 }
 
 // Activity is what has happened on an issue: changes and comments, oldest
@@ -498,16 +503,24 @@ type Changes struct {
 	StateID  *string
 	Assignee *AssigneeChange
 	Priority *uint8
+	SLA      *SLAChange
 	// Leave the current cycle (moving teams drops the old team's cycle).
 	ClearCycle     bool
 	AddLabelIDs    []string
 	RemoveLabelIDs []string
 }
 
+// SLAChange sets the issue's SLA to run For from when the change is sent,
+// or removes it when Clear.
+type SLAChange struct {
+	Clear bool
+	For   time.Duration
+}
+
 // Empty reports whether nothing would change.
 func (c Changes) Empty() bool {
 	return c.TeamID == nil && c.StateID == nil && c.Assignee == nil &&
-		c.Priority == nil && !c.ClearCycle &&
+		c.Priority == nil && c.SLA == nil && !c.ClearCycle &&
 		len(c.AddLabelIDs) == 0 && len(c.RemoveLabelIDs) == 0
 }
 

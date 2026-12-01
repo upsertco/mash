@@ -344,6 +344,11 @@ type pick struct {
 	fixed  []picker.Option
 	// The question, for a run's picker.
 	title string
+	// Start the cursor on what the issue has now, as a status picker does.
+	onCurrent bool
+	// For a run's question that also takes what you type (an SLA's
+	// length): the option that typing makes, if it makes one.
+	typed func(query string) (picker.Option, bool)
 }
 
 type choicesSlot struct {

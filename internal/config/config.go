@@ -170,7 +170,7 @@ func (c Config) BoundAction(msg tea.KeyPressMsg) (string, bool) {
 
 // BuiltinActions are the slugs of the actions mash implements itself. They
 // can't be redefined, but they can be bound to keys or unbound.
-var BuiltinActions = []string{"assign", "status", "team", "comment", "reply", "react", "bookmark"}
+var BuiltinActions = []string{"assign", "status", "priority", "sla", "team", "comment", "reply", "react", "bookmark"}
 
 // DefaultActions are the actions you get unless you replace them (same
 // slug) or turn them off.
@@ -443,6 +443,9 @@ var builtinAsks = map[string]string{
 	"status": `{ ask = "status" }`,
 	"team":   `{ ask = "team" }`,
 	"assign": `{ ask = "assignee" }`,
+
+	"priority": `{ ask = "priority" }`,
+	"sla":      `{ ask = "sla" }`,
 }
 
 // expandActions puts each action step's action's steps in its place, so
@@ -541,6 +544,7 @@ var stepExamples = []struct{ key, example string }{
 	{"assign", `{ assign = "me" }`},
 	{"unassign", `{ unassign = true }`},
 	{"priority", `{ priority = "urgent" }`},
+	{"sla", `{ sla = "24h" }`},
 	{"ask", `{ ask = "team" }`},
 	{"run", `{ run = "open {{url}}" }`},
 	{"action", `{ action = "copy-url" }`},
@@ -639,6 +643,17 @@ func parseStep(raw any) (action.Step, error) {
 		}
 		return action.Step{}, fmt.Errorf("priority %q: use none, urgent, high, medium or low", s)
 
+	case "sla":
+		s, ok := value.(string)
+		if !ok {
+			return action.Step{}, wrongType
+		}
+		d, ok := action.ParseSLA(s)
+		if !ok {
+			return action.Step{}, fmt.Errorf("sla %q: use how long it runs from when the action runs, as a number and m, h, d or w (\"24h\", \"3d\"), or \"none\" to remove it", s)
+		}
+		return action.Step{Kind: action.StepSLA, SLA: d}, nil
+
 	case "ask":
 		s, ok := value.(string)
 		if !ok {
@@ -646,10 +661,10 @@ func parseStep(raw any) (action.Step, error) {
 		}
 		a := action.Ask(s)
 		switch a {
-		case action.AskStatus, action.AskTeam, action.AskLabels, action.AskAssignee:
+		case action.AskStatus, action.AskTeam, action.AskLabels, action.AskAssignee, action.AskPriority, action.AskSLA:
 			return action.Step{Kind: action.StepAsk, Ask: a}, nil
 		}
-		return action.Step{}, fmt.Errorf("ask %q: use status, team, labels or assignee", s)
+		return action.Step{}, fmt.Errorf("ask %q: use status, team, labels, assignee, priority or sla", s)
 	}
 
 	names := make([]string, len(stepExamples))

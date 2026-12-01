@@ -182,7 +182,7 @@ const issueNowQuery = `query($id: String!) {
     team { id key }
     state { id name type }
     assignee { id }
-    priority` + "\n    labels(first: 250) { " + labelFields + " }\n    cycle { id }\n  }\n}"
+    priority slaBreachesAt` + "\n    labels(first: 250) { " + labelFields + " }\n    cycle { id }\n  }\n}"
 
 const applyMutation = `mutation($id: String!, $input: IssueUpdateInput!) {
   issueUpdate(id: $id, input: $input) {

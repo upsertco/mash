@@ -59,7 +59,7 @@ func TestMenuListsBuiltinsThenConfigActions(t *testing.T) {
 	cfg := testConfig(t, "")
 	entries := menuEntries(cfg)
 
-	builtins := []string{"assign", "status", "team", "comment", "reply", "react", "bookmark"}
+	builtins := []string{"assign", "status", "priority", "sla", "team", "comment", "reply", "react", "bookmark"}
 	if len(entries) != len(builtins)+len(cfg.Actions) {
 		t.Fatalf("%d entries", len(entries))
 	}

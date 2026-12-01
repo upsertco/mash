@@ -460,7 +460,9 @@ func decodeIssueNow(body []byte) (model.IssueNow, error) {
 			} `json:"state"`
 			Assignee *idOnly `json:"assignee"`
 			Priority float64 `json:"priority"`
-			Labels   struct {
+			// null (no SLA) decodes as "".
+			SLABreachesAt string `json:"slaBreachesAt"`
+			Labels        struct {
 				Nodes []labelNode `json:"nodes"`
 			} `json:"labels"`
 			Cycle *idOnly `json:"cycle"`
@@ -481,6 +483,8 @@ func decodeIssueNow(body []byte) (model.IssueNow, error) {
 		StateType: model.ParseStateType(issue.State.Type),
 		Priority:  priority(issue.Priority),
 		Current:   model.IssueLabels{Labels: labelsOf(issue.Labels.Nodes)},
+
+		SLABreachesAt: issue.SLABreachesAt,
 	}
 	if issue.Assignee != nil {
 		now.AssigneeID = issue.Assignee.ID

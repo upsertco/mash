@@ -24,7 +24,7 @@
 # finds "blocked"); enter runs the one highlighted.
 #
 # Built-in action slugs, for keybindings:
-#     assign  status  team  comment  reply  react  bookmark
+#     assign  status  priority  sla  team  comment  reply  react  bookmark
 # Default actions, which you can replace (give yours the same slug) or
 # turn off:
 #     open  copy-id  copy-branch  copy-url
@@ -74,8 +74,11 @@
 #     { add_labels = ["Bug"] }      { remove_labels = ["Triage"] }
 #     { assign = "me" }             { unassign = true }
 #     { priority = "urgent" }       ("none" "urgent" "high" "medium" "low")
-#     { ask = "team" }              pick it when the action runs
-#                                   ("status" "team" "labels" "assignee")
+#     { sla = "24h" }               how long the SLA runs from when the
+#                                   action runs: a number and m, h, d or w
+#                                   ("90m" "3d" "1w"), or "none" to remove it
+#     { ask = "team" }              pick it when the action runs ("status"
+#                                   "team" "labels" "assignee" "priority" "sla")
 # and a step that runs a shell command, with the placeholders above:
 #     { run = "open {{url}}" }
 # A step can also run another action (yours, or a default like

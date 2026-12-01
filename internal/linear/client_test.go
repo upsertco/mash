@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/upsertco/mash/internal/model"
 )
@@ -186,6 +187,50 @@ func TestApplySendsEveryKindOfChangeUnderLinearsNames(t *testing.T) {
 	}
 	expectInput(t, f.sent(t, 0), `{"teamId":"t2","stateId":"s2","assigneeId":"u2","priority":1,"cycleId":null,
  "addedLabelIds":["l1","l2"],"removedLabelIds":["l3"]}`)
+}
+
+func TestAnSLAIsSetFromWhenItIsSentAndRemovedWithNulls(t *testing.T) {
+	// Sent from a clock that isn't UTC: Linear gets UTC, to the millisecond.
+	now := time.Date(2026, 11, 6, 8, 2, 9, 878_400_000, time.FixedZone("EST", -5*60*60))
+	set := changesInput(model.Changes{SLA: &model.SLAChange{For: 24 * time.Hour}}, now)
+	want := map[string]any{"slaStartedAt": "2026-11-06T13:02:09.878Z", "slaBreachesAt": "2026-11-07T13:02:09.878Z"}
+	if !reflect.DeepEqual(set, want) {
+		t.Errorf("set = %v, want %v", set, want)
+	}
+
+	// Removing writes both as null: left out, Linear would keep them.
+	cleared := changesInput(model.Changes{SLA: &model.SLAChange{Clear: true}}, now)
+	if want := map[string]any{"slaStartedAt": nil, "slaBreachesAt": nil}; !reflect.DeepEqual(cleared, want) {
+		t.Errorf("cleared = %v, want %v", cleared, want)
+	}
+
+	// Anything else leaves the SLA alone.
+	if in := changesInput(model.Changes{Priority: ptr[uint8](2)}, now); !reflect.DeepEqual(in, map[string]any{"priority": uint8(2)}) {
+		t.Errorf("priority only = %v", in)
+	}
+}
+
+func TestApplySendsAnSLACountedFromNow(t *testing.T) {
+	f := newFake(t, updatedReply)
+	before := time.Now()
+	if _, err := f.client().Apply(context.Background(), "issue-1", model.Changes{SLA: &model.SLAChange{For: 2 * time.Hour}}); err != nil {
+		t.Fatal(err)
+	}
+	input, _ := f.sent(t, 0).Variables["input"].(map[string]any)
+	started, err1 := time.Parse(time.RFC3339, fmt.Sprint(input["slaStartedAt"]))
+	breaches, err2 := time.Parse(time.RFC3339, fmt.Sprint(input["slaBreachesAt"]))
+	if err1 != nil || err2 != nil || len(input) != 2 {
+		t.Fatalf("input = %v", input)
+	}
+	if breaches.Sub(started) != 2*time.Hour || started.Before(before.Add(-time.Second)) || started.After(time.Now().Add(time.Second)) {
+		t.Errorf("started %v, breaches %v", started, breaches)
+	}
+
+	f = newFake(t, updatedReply)
+	if _, err := f.client().Apply(context.Background(), "issue-1", model.Changes{SLA: &model.SLAChange{Clear: true}}); err != nil {
+		t.Fatal(err)
+	}
+	expectInput(t, f.sent(t, 0), `{"slaStartedAt":null,"slaBreachesAt":null}`)
 }
 
 func TestAnUpdateLinearAcceptsWithoutTheIssueStillCounts(t *testing.T) {

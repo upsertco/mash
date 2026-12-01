@@ -544,10 +544,15 @@ func (c *Client) IssueNow(ctx context.Context, issueID string) (model.IssueNow, 
 	return decodeIssueNow(body)
 }
 
-// changesInput is Linear's IssueUpdateInput for ch: only the fields that
-// change. `assigneeId` and `cycleId` are written as null to unassign and to
-// leave the cycle, since Linear reads an absent field as "leave it".
-func changesInput(ch model.Changes) map[string]any {
+// changesInput is Linear's IssueUpdateInput for ch, sent at now: only the
+// fields that change. `assigneeId` and `cycleId` are written as null to
+// unassign and to leave the cycle, since Linear reads an absent field as
+// "leave it".
+//
+// An SLA is set with slaStartedAt and slaBreachesAt, and removed by
+// writing both as null. Linear's schema doesn't list either field (its own
+// apps use them); the API takes them all the same.
+func changesInput(ch model.Changes, now time.Time) map[string]any {
 	in := map[string]any{}
 	if ch.TeamID != nil {
 		in["teamId"] = *ch.TeamID
@@ -565,6 +570,14 @@ func changesInput(ch model.Changes) map[string]any {
 	if ch.Priority != nil {
 		in["priority"] = *ch.Priority
 	}
+	if s := ch.SLA; s != nil {
+		if s.Clear {
+			in["slaStartedAt"], in["slaBreachesAt"] = nil, nil
+		} else {
+			in["slaStartedAt"] = linearTime(now)
+			in["slaBreachesAt"] = linearTime(now.Add(s.For))
+		}
+	}
 	if len(ch.AddLabelIDs) > 0 {
 		in["addedLabelIds"] = ch.AddLabelIDs
 	}
@@ -575,6 +588,11 @@ func changesInput(ch model.Changes) map[string]any {
 		in["cycleId"] = nil
 	}
 	return in
+}
+
+// linearTime is t as Linear writes a time: UTC, to the millisecond.
+func linearTime(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
 // Updated is what an update left the issue as. Every field is "" when
@@ -590,7 +608,7 @@ type Updated struct {
 // Apply makes every change in ch in one request. Only retried when the
 // first try never left.
 func (c *Client) Apply(ctx context.Context, issueID string, ch model.Changes) (Updated, error) {
-	body, err := c.post(ctx, applyMutation, map[string]any{"id": issueID, "input": changesInput(ch)}, unsentOnly)
+	body, err := c.post(ctx, applyMutation, map[string]any{"id": issueID, "input": changesInput(ch, time.Now())}, unsentOnly)
 	if err != nil {
 		return Updated{}, err
 	}

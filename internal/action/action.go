@@ -32,6 +32,12 @@ func Describe(steps []Step) string {
 			b.WriteString("unassign")
 		case StepPriority:
 			fmt.Fprintf(&b, "priority %s", s.Priority)
+		case StepSLA:
+			if s.SLA == 0 {
+				b.WriteString("SLA removed")
+			} else {
+				fmt.Fprintf(&b, "SLA %s", SLAShort(s.SLA))
+			}
 		case StepRun:
 			b.WriteString(s.Value)
 		case StepAsk:

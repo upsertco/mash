@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/upsertco/mash/internal/action"
 	"github.com/upsertco/mash/internal/model"
@@ -26,7 +27,9 @@ type Ticket struct {
 	// "" when unassigned.
 	AssigneeID string
 	Priority   uint8
-	Current    model.IssueLabels
+	// When the SLA runs out; "" when there's none.
+	SLABreachesAt string
+	Current       model.IssueLabels
 }
 
 // TicketOf is the ticket as the list shows it. Its labels and cycle aren't
@@ -41,6 +44,8 @@ func TicketOf(issue model.Issue) Ticket {
 		StateType:  issue.StateType,
 		AssigneeID: issue.AssigneeID,
 		Priority:   issue.Priority,
+
+		SLABreachesAt: issue.SLABreachesAt,
 	}
 }
 
@@ -56,6 +61,8 @@ func TicketNow(identifier string, now model.IssueNow) Ticket {
 		AssigneeID: now.AssigneeID,
 		Priority:   now.Priority,
 		Current:    now.Current,
+
+		SLABreachesAt: now.SLABreachesAt,
 	}
 }
 
@@ -192,6 +199,7 @@ const (
 	itemStatus
 	itemAssign
 	itemPriority
+	itemSLA
 	itemAdd
 	itemRemove
 )
@@ -225,6 +233,8 @@ type resolver struct {
 	state    *model.State
 	assignee *assignee
 	priority *action.Priority
+	// How long the SLA is set to run from now; 0 removes it.
+	sla *time.Duration
 	// The ticket's labels as the steps so far leave them.
 	labels   []model.Label
 	replaced []replaced
@@ -253,6 +263,8 @@ func (r *resolver) step(i int, s action.Step) *Result {
 		p := s.Priority
 		r.priority = &p
 		r.note(itemPriority)
+	case action.StepSLA:
+		r.setSLA(s.SLA)
 	case action.StepRun:
 		r.runs = append(r.runs, s.Value)
 	case action.StepAsk:
@@ -265,10 +277,64 @@ func (r *resolver) step(i int, s action.Step) *Result {
 			return r.askLabel(i)
 		case action.AskAssignee:
 			return r.askAssignee(i)
+		case action.AskPriority:
+			return r.askPriority(i)
+		case action.AskSLA:
+			return r.askSLA(i)
 		}
 		return r.fail("can't ask for %q", string(s.Ask))
 	}
 	return nil
+}
+
+// askPriority asks which priority. An answer is the priority's name, as
+// config writes it.
+func (r *resolver) askPriority(i int) *Result {
+	id, ok := r.answer(i)
+	if !ok {
+		opts := make([]picker.Option, len(action.Priorities))
+		for k, p := range action.Priorities {
+			opts[k] = picker.Option{ID: string(p), Label: p.Title(), Current: p.LinearValue() == r.in.Ticket.Priority}
+		}
+		return r.ask(i, "Set priority", opts)
+	}
+	p := action.Priority(id)
+	if !slices.Contains(action.Priorities, p) {
+		return r.notOffered()
+	}
+	r.priority = &p
+	r.note(itemPriority)
+	return nil
+}
+
+// askSLA asks how long the SLA should run from now, or to remove it. An
+// answer is a length as config writes it ("24h", "none"), and needn't be
+// one of the options: the picker also takes a length you type.
+func (r *resolver) askSLA(i int) *Result {
+	id, ok := r.answer(i)
+	if !ok {
+		opts := []picker.Option{{ID: action.NoSLA, Label: "No SLA", Current: r.in.Ticket.SLABreachesAt == ""}}
+		for _, d := range action.SLAChoices {
+			opts = append(opts, SLAOption(d))
+		}
+		return r.ask(i, "Set the SLA, counted from now", opts)
+	}
+	d, ok := action.ParseSLA(id)
+	if !ok {
+		return r.notOffered()
+	}
+	r.setSLA(d)
+	return nil
+}
+
+// SLAOption is the picker line for an SLA that runs d from now.
+func SLAOption(d time.Duration) picker.Option {
+	return picker.Option{ID: action.SLAShort(d), Label: action.SLAName(d), Detail: action.SLAShort(d)}
+}
+
+func (r *resolver) setSLA(d time.Duration) {
+	r.sla = &d
+	r.note(itemSLA)
 }
 
 // team moves to the team named *name, or the one picked when name is nil.
@@ -743,6 +809,15 @@ func (r *resolver) finish() Result {
 			c.Priority = &v
 		}
 	}
+	if r.sla != nil {
+		switch d := *r.sla; {
+		case d > 0:
+			// Always a change: it counts from now, whatever it was.
+			c.SLA = &model.SLAChange{For: d}
+		case t.SLABreachesAt != "":
+			c.SLA = &model.SLAChange{Clear: true}
+		}
+	}
 	for _, l := range r.labels {
 		if !r.onTicket(l.ID) {
 			c.AddLabelIDs = append(c.AddLabelIDs, l.ID)
@@ -813,6 +888,14 @@ func (r *resolver) summarize(c model.Changes, fallback *model.State, dup *Origin
 			if c.Priority != nil {
 				lines = append(lines, "priority → "+priorityName(*r.priority))
 			}
+		case itemSLA:
+			switch {
+			case c.SLA == nil:
+			case c.SLA.Clear:
+				lines = append(lines, "SLA removed")
+			default:
+				lines = append(lines, "SLA → "+action.SLAName(c.SLA.For)+" from now")
+			}
 		case itemAdd:
 			l := it.label
 			if !slices.Contains(c.AddLabelIDs, l.ID) || told[l.ID] {
@@ -858,8 +941,8 @@ func (r *resolver) summarize(c model.Changes, fallback *model.State, dup *Origin
 	return lines
 }
 
-// note gives kind a summary place; team, status, assign and priority get
-// one each, however many steps set them.
+// note gives kind a summary place; team, status, assign, priority and SLA
+// get one each, however many steps set them.
 func (r *resolver) note(kind itemKind) {
 	for _, it := range r.items {
 		if it.kind == kind {

@@ -111,11 +111,16 @@ Default action keys, which you can rebind:
 |-----|--------|
 | `a` | assign |
 | `S` | status |
+| `P` | priority |
+| `D` | SLA |
 | `T` | move to another team |
 | `c` | comment |
 | `R` | reply to a comment |
 | `e` | react to a comment |
 | `b` | bookmark |
+
+`D` sets how long the SLA runs, counted from now: pick a length, type one
+(`36h`, `5d`, `2w`), or pick No SLA to remove it.
 
 Actions that change Linear show a summary of what they'll do and ask
 before sending it.

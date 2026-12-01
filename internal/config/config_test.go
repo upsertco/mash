@@ -167,14 +167,17 @@ func TestBadStepsAreCaught(t *testing.T) {
 		{`{ status = "a", team = "b" }`, "each step has exactly one key, like { status = \"Done\" }; this one has status, team"},
 		{`{}`, "each step has exactly one key"},
 		{`"Done"`, "each step is a table with one key"},
-		{`{ stauts = "Done" }`, `unknown step "stauts"; use status, team, add_labels, remove_labels, assign, unassign, priority, ask, run or action`},
+		{`{ stauts = "Done" }`, `unknown step "stauts"; use status, team, add_labels, remove_labels, assign, unassign, priority, sla, ask, run or action`},
 		{`{ action = " " }`, `action "x": action has an empty name`},
 		{`{ action = true }`, `write action like { action = "copy-url" }`},
 		{`{ status = 1 }`, `write status like { status = "Done" }`},
 		{`{ add_labels = "Bug" }`, `write add_labels like { add_labels = ["Bug"] }`},
 		{`{ unassign = false }`, "write unassign like { unassign = true }"},
 		{`{ priority = "soon" }`, `priority "soon": use none, urgent, high, medium or low`},
-		{`{ ask = "cycle" }`, `ask "cycle": use status, team, labels or assignee`},
+		{`{ ask = "cycle" }`, `ask "cycle": use status, team, labels, assignee, priority or sla`},
+		{`{ sla = "soon" }`, `sla "soon": use how long it runs`},
+		{`{ sla = "0h" }`, `sla "0h": use how long it runs`},
+		{`{ sla = 24 }`, `write sla like { sla = "24h" }`},
 	}
 	for _, tt := range tests {
 		expectErr(t, step(tt.step), tt.want)
@@ -258,16 +261,16 @@ action = "triage"
 key = "e"
 action = "blocked"
 `)
-	// Defaults a S T R b remain, then the new t and the replaced e: 7 in all.
+	// Defaults a S P D T R b remain, then the new t and the replaced e: 9 in all.
 	var got []string
 	for _, b := range cfg.Bindings {
 		got = append(got, b.Key.String()+"="+b.Action)
 	}
-	if want := []string{"a=assign", "S=status", "T=team", "R=reply", "b=bookmark", "t=triage", "e=blocked"}; !slices.Equal(got, want) {
+	if want := []string{"a=assign", "S=status", "P=priority", "D=sla", "T=team", "R=reply", "b=bookmark", "t=triage", "e=blocked"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if plain := parseOK(t, ""); len(plain.Bindings) != 7 {
-		t.Errorf("got %d default bindings, want 7", len(plain.Bindings))
+	if plain := parseOK(t, ""); len(plain.Bindings) != 9 {
+		t.Errorf("got %d default bindings, want 9", len(plain.Bindings))
 	}
 }
 
@@ -451,7 +454,7 @@ func TestSampleExamplesParse(t *testing.T) {
 	if got, want := slugs(cfg.Actions), []string{"misrouted", "blocked", "triage", "worktree", "copy-prompt", "send-prompt", "open", "copy-id", "copy-url"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v\n%s", got, want, src)
 	}
-	if len(cfg.File.Tabs) != 2 || len(cfg.File.Columns) != 1 || len(cfg.File.Sort) != 1 || len(cfg.Bindings) != 8 || !cfg.Templates.Has("short") {
+	if len(cfg.File.Tabs) != 2 || len(cfg.File.Columns) != 1 || len(cfg.File.Sort) != 1 || len(cfg.Bindings) != 10 || !cfg.Templates.Has("short") {
 		t.Errorf("examples didn't all switch on:\n%s", src)
 	}
 }

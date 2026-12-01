@@ -486,7 +486,7 @@ func TestTheIssueAsItIsNowDecodesEveryFieldARunNeeds(t *testing.T) {
  "team":{"id":"team-int","key":"INT"},
  "state":{"id":"st-1","name":"Blocked INT","type":"started"},
  "assignee":{"id":"u-ada"},
- "priority":3,
+ "priority":3,"slaBreachesAt":"2026-11-06T13:02:09.878Z",
  "labels":{"nodes":[{"id":"l1","name":"Bug","isGroup":false,"team":{"id":"team-int"},"parent":null}]},
  "cycle":{"id":"cy2"}
 }}}`))
@@ -499,17 +499,20 @@ func TestTheIssueAsItIsNowDecodesEveryFieldARunNeeds(t *testing.T) {
 	if now.StateType != model.StateStarted || now.AssigneeID != "u-ada" || now.Priority != 3 {
 		t.Errorf("now = %+v", now)
 	}
+	if now.SLABreachesAt != "2026-11-06T13:02:09.878Z" {
+		t.Errorf("SLA = %q", now.SLABreachesAt)
+	}
 	if len(now.Current.Labels) != 1 || now.Current.Labels[0].TeamID != "team-int" || now.Current.CycleID != "cy2" {
 		t.Errorf("current = %+v", now.Current)
 	}
 
-	// Unassigned, no cycle.
+	// Unassigned, no SLA, no cycle.
 	bare, err := decodeIssueNow([]byte(`{"data":{"issue":{"team":{"id":"t","key":"T"},"state":{"id":"s","name":"Todo","type":"unstarted"},
- "assignee":null,"priority":0,"labels":{"nodes":[]},"cycle":null}}}`))
+ "assignee":null,"priority":0,"slaBreachesAt":null,"labels":{"nodes":[]},"cycle":null}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bare.AssigneeID != "" || bare.Current.CycleID != "" {
+	if bare.AssigneeID != "" || bare.SLABreachesAt != "" || bare.Current.CycleID != "" {
 		t.Errorf("bare = %+v", bare)
 	}
 

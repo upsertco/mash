@@ -137,6 +137,18 @@ func (m *Model) onMenuKey(msg tea.KeyPressMsg) {
 // teamAction is the built-in "team": move the issue to a team you pick.
 var teamAction = action.Action{Slug: "team", Steps: []action.Step{{Kind: action.StepAsk, Ask: action.AskTeam}}}
 
+// noConfirm is for a built-in that changes the one thing you just picked,
+// as assign and status do: the pick is the confirmation.
+var noConfirm = false
+
+// priorityAction and slaAction are the built-in "priority" and "sla": set
+// the issue's priority, or how long its SLA runs from now, to what you
+// pick.
+var (
+	priorityAction = action.Action{Slug: "priority", Steps: []action.Step{{Kind: action.StepAsk, Ask: action.AskPriority}}, Confirm: &noConfirm}
+	slaAction      = action.Action{Slug: "sla", Steps: []action.Step{{Kind: action.StepAsk, Ask: action.AskSLA}}, Confirm: &noConfirm}
+)
+
 // startAction runs the action named name on the selected issue, from the
 // menu or a keybinding.
 func (m *Model) startAction(name string) {
@@ -155,6 +167,12 @@ func (m *Model) startAction(name string) {
 		// Like an action that asks for a team: the picker, then the
 		// summary of what the move changes (status, labels, cycle).
 		m.beginRun(teamAction)
+		return
+	case "priority":
+		m.beginRun(priorityAction)
+		return
+	case "sla":
+		m.beginRun(slaAction)
 		return
 	case "comment":
 		m.startComment()
@@ -274,7 +292,11 @@ func (m *Model) pickView() pickView {
 		return pickView{}
 	}
 	if p.forRun {
-		return pickView{state: pickReady, options: picker.Narrow(p.fixed, m.input.Value()), total: len(p.fixed)}
+		opts := picker.Narrow(p.fixed, m.input.Value())
+		if p.typed != nil {
+			opts = withTyped(opts, p.fixed, p.typed, m.input.Value())
+		}
+		return pickView{state: pickReady, options: opts, total: len(p.fixed)}
 	}
 	slot := m.choices[p.teamID]
 	if slot == nil || slot.result == nil {
@@ -291,15 +313,49 @@ func (m *Model) pickView() pickView {
 	return pickView{state: pickReady, options: opts, total: len(all)}
 }
 
-// placePick starts the cursor on "Me" or the current state, once the
-// choices are in.
+// withTyped is shown with the option typed makes of query, when it makes
+// one: first, since it is exactly what was typed. An option of all's with
+// the same id is that one, so it isn't listed twice.
+func withTyped(shown, all []picker.Option, typed func(string) (picker.Option, bool), query string) []picker.Option {
+	opt, ok := typed(query)
+	if !ok {
+		return shown
+	}
+	if i := slices.IndexFunc(all, func(o picker.Option) bool { return o.ID == opt.ID }); i >= 0 {
+		opt = all[i]
+	}
+	out := []picker.Option{opt}
+	for _, o := range shown {
+		if o.ID != opt.ID {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// typedSLA is the picker line for an SLA length typed as config writes it
+// ("36h", "5d").
+func typedSLA(query string) (picker.Option, bool) {
+	d, ok := action.ParseSLA(query)
+	if !ok || d == 0 {
+		return picker.Option{}, false
+	}
+	return resolve.SLAOption(d), true
+}
+
+// placePick starts the cursor on "Me", or on what the issue has now, once
+// the choices are in.
 func (m *Model) placePick() {
 	p := m.pick
 	if p == nil || p.placed {
 		return
 	}
 	if v := m.pickView(); v.state == pickReady {
-		p.choice = picker.Start(p.kind, v.options)
+		kind := p.kind
+		if p.onCurrent {
+			kind = picker.Status
+		}
+		p.choice = picker.Start(kind, v.options)
 		p.placed = true
 	}
 }
@@ -723,7 +779,8 @@ func (m *Model) advance(by trigger) {
 func (m *Model) askRun(r *run, q resolve.Ask) {
 	// Status questions draw their options in the states' colors.
 	kind := picker.Assignee
-	if s := r.action.Steps[q.Step]; s.Kind == action.StepStatus || (s.Kind == action.StepAsk && s.Ask == action.AskStatus) {
+	step := r.action.Steps[q.Step]
+	if step.Kind == action.StepStatus || (step.Kind == action.StepAsk && step.Ask == action.AskStatus) {
 		kind = picker.Status
 	}
 	m.pick = &pick{
@@ -733,6 +790,15 @@ func (m *Model) askRun(r *run, q resolve.Ask) {
 		fixed:      q.Options,
 		forRun:     true,
 		title:      q.Title,
+	}
+	if step.Kind == action.StepAsk {
+		switch step.Ask {
+		case action.AskPriority:
+			m.pick.onCurrent = true
+		case action.AskSLA:
+			m.pick.onCurrent = true
+			m.pick.typed = typedSLA
+		}
 	}
 	r.asking = q.Step
 	m.resetInput("")
