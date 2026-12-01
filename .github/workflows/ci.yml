@@ -1,0 +1,59 @@
+name: CI
+
+# Tests run on every push to main and on pull requests. After a push to main
+# passes, release-please brings the release pull request up to date.
+#
+# The release pull request is opened by GitHub Actions itself, and GitHub
+# doesn't start workflows for pull requests Actions opens. That is fine: it
+# only changes the changelog and the version, and the commits in it were
+# tested when they landed on main.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Never cancel a run on main: it may be in the middle of publishing a release.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Vet and test
+        run: make test
+
+  # Keeps a release pull request up to date with the next version and its
+  # changelog, worked out from the Conventional Commits on main. Merging that
+  # pull request tags the version (v0.2.0) and creates the GitHub release.
+  release-please:
+    name: Release pull request and tag
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: googleapis/release-please-action@v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

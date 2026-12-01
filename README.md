@@ -200,5 +200,11 @@ make test     # go vet, then the tests with the race detector
 make install  # build and copy to ~/.local/bin
 ```
 
+CI runs the tests on every push to main. Commit titles follow
+[Conventional Commits](https://www.conventionalcommits.org) (`feat:`,
+`fix:`), and release-please turns them into `CHANGELOG.md`, a version tag
+and a GitHub release. `AGENTS.md` has the details for anyone changing the
+code.
+
 Built with [Bubble Tea](https://github.com/charmbracelet/bubbletea) and
 Linear's GraphQL API.
