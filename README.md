@@ -81,6 +81,8 @@ mash PMS-123         open the TUI on one issue, full screen (an issue's URL work
 mash --issue PMS-123 the same, in the form a terminal can bring back after a restart
 mash --list          print each tab and its issues, without the TUI
 mash --print-config  print a commented sample config
+mash --print-template agent
+                     print a built-in template (agent or json), to make your own from
 ```
 
 ### Keys
@@ -136,6 +138,18 @@ issue has the same shape as `show`'s, including its project and milestone.
 
 `-t NAME` picks the template: `json` (the default), `agent`, or one of your
 own.
+
+Your own templates are files in `templates/` beside the config, named
+`NAME.md`. To start one from a built-in template, print its source there:
+
+```sh
+mkdir -p ~/.config/mash/templates
+mash --print-template agent > ~/.config/mash/templates/agent.md
+```
+
+Saved as `agent.md` it replaces the built-in `agent`; under another name,
+such as `mine.md`, it is a new template (`-t mine`). The comment at the top
+of the file says how its parts work.
 
 ## Config
 

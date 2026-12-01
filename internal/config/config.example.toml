@@ -144,6 +144,11 @@
 #     {{.author}}: {{.body}}
 #     {{end}}{{end}}
 #
+# To start from a built-in template (agent or json), print its source into
+# that folder. As agent.md it replaces the built-in; under another name it
+# is a new template:
+#     mash --print-template agent > templates/agent.md
+#
 # The command line uses the same templates, without the TUI:
 #     mash show PMS-123 -t agent | pbcopy
 #     mash list "Unblocked Triage" -t short

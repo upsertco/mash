@@ -9,6 +9,7 @@ import (
 	"github.com/upsertco/mash/internal/config"
 	"github.com/upsertco/mash/internal/linear"
 	"github.com/upsertco/mash/internal/model"
+	"github.com/upsertco/mash/internal/prompt"
 )
 
 func TestSampleConfigParses(t *testing.T) {
@@ -44,6 +45,39 @@ func TestHelpAndSampleConfigPrintToStdout(t *testing.T) {
 	code, out, _ := runWith(t, nil, "--print-config")
 	if code != 0 || out != config.Sample {
 		t.Fatalf("--print-config: code %d", code)
+	}
+}
+
+func TestPrintTemplatePrintsABuiltinTemplatesSource(t *testing.T) {
+	for _, name := range []string{"agent", "json"} {
+		want, ok := prompt.Builtin(name)
+		if !ok {
+			t.Fatalf("no built-in %s", name)
+		}
+		for _, argv := range [][]string{{"--print-template", name}, {"--print-template=" + name}} {
+			// No API key and no config: it reads neither.
+			code, out, errOut := runWith(t, nil, argv...)
+			if code != 0 || out != want || errOut != "" {
+				t.Errorf("%q: code %d, stderr %q, out %q", argv, code, errOut, out)
+			}
+		}
+	}
+}
+
+func TestPrintTemplateNeedsABuiltinTemplate(t *testing.T) {
+	for _, tt := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"--print-template"}, "mash: --print-template needs a built-in template: agent or json\n"},
+		{[]string{"--print-template", "short"}, "mash: no built-in template \"short\"; there's agent, json\n"},
+		{[]string{"--print-template="}, "mash: no built-in template \"\"; there's agent, json\n"},
+		{[]string{"--print-template", "agent.issue"}, "mash: no built-in template \"agent.issue\"; there's agent, json\n"},
+	} {
+		code, out, errOut := runWith(t, nil, tt.argv...)
+		if code != 2 || out != "" || errOut != tt.want {
+			t.Errorf("%q: code %d, out %q, stderr %q", tt.argv, code, out, errOut)
+		}
 	}
 }
 

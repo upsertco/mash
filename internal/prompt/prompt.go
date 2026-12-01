@@ -11,7 +11,7 @@
 package prompt
 
 import (
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,8 +25,33 @@ import (
 	"github.com/upsertco/mash/internal/model"
 )
 
-//go:embed builtin.tmpl
-var builtin string
+// The built-in templates, each written the way a file in the user's
+// templates directory is: builtin/NAME.md is the template NAME, and its
+// {{define}}s are its layers.
+//
+//go:embed builtin/*.md
+var builtinFiles embed.FS
+
+// Builtin is the source of the built-in template name. Saved as
+// templates/NAME.md beside the config, it replaces the built-in and
+// renders the same.
+func Builtin(name string) (string, bool) {
+	if !ValidName(name) {
+		return "", false
+	}
+	b, err := builtinFiles.ReadFile("builtin/" + name + ".md")
+	return string(b), err == nil
+}
+
+// BuiltinNames is the built-in templates, sorted.
+func BuiltinNames() []string {
+	files, _ := builtinFiles.ReadDir("builtin")
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = strings.TrimSuffix(f.Name(), ".md")
+	}
+	return names
+}
 
 // Entry is a [[templates]] entry: exactly one of Text (the template) or
 // File (a path to it, relative to the config directory).
@@ -61,17 +86,13 @@ type source struct {
 	name, label, text string
 }
 
-// Load reads the built-in template, then configDir/templates/*.md, then
-// entries. configDir "" reads no directory (a config not loaded from a
-// file).
+// Load reads configDir/templates/*.md, then entries, then the built-in
+// templates for whatever names those left. configDir "" reads no directory
+// (a config not loaded from a file).
 func Load(configDir string, entries []Entry) (*Set, error) {
 	templatesDir := ""
 	if configDir != "" {
 		templatesDir = filepath.Join(configDir, "templates")
-	}
-	builtins, err := template.New("").Funcs(funcs(templatesDir)).Parse(builtin)
-	if err != nil {
-		return nil, fmt.Errorf("built-in templates: %w", err)
 	}
 	root := template.New("").Funcs(funcs(templatesDir)).Option("missingkey=error")
 
@@ -138,10 +159,17 @@ func Load(configDir string, entries []Entry) (*Set, error) {
 			}
 		}
 	}
-	for _, b := range builtins.Templates() {
-		if b.Name() != "" && b.Tree != nil && root.Lookup(b.Name()) == nil {
-			if _, err := root.AddParseTree(b.Name(), b.Tree); err != nil {
-				return nil, fmt.Errorf("built-in templates: %w", err)
+	for _, name := range BuiltinNames() {
+		text, _ := Builtin(name)
+		t, err := template.New(name).Funcs(funcs(templatesDir)).Parse(text)
+		if err != nil {
+			return nil, fmt.Errorf("built-in template %s: %w", name, err)
+		}
+		for _, b := range t.Templates() {
+			if b.Tree != nil && root.Lookup(b.Name()) == nil {
+				if _, err := root.AddParseTree(b.Name(), b.Tree); err != nil {
+					return nil, fmt.Errorf("built-in template %s: %w", name, err)
+				}
 			}
 		}
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/upsertco/mash/internal/config"
 	"github.com/upsertco/mash/internal/images"
 	"github.com/upsertco/mash/internal/linear"
+	"github.com/upsertco/mash/internal/prompt"
 	"github.com/upsertco/mash/internal/resume"
 	"github.com/upsertco/mash/internal/tabs"
 )
@@ -33,7 +34,10 @@ Usage: mash [option] [ISSUE]
                    to trust when it brings mash back after a restart
   --list           print each tab and its issues, without the TUI
   --print-config   print a commented sample config
-  --help           show this help
+  --print-template NAME
+                   print a built-in template (agent or json), to save in
+                   templates/ beside the config and make your own
+  --help          show this help
 
   show ISSUE       print one issue through a template
   list LIST        print a list's issues through a template, in the order
@@ -69,7 +73,9 @@ type tuiFunc func(client *linear.Client, cfg config.Config, openIssue string, ag
 // args is what the command line asked for.
 type args struct {
 	help, printConfig, list bool
-	openIssue               string
+	// The built-in template to print, for --print-template.
+	printTemplate string
+	openIssue     string
 	// The arguments that open the TUI on openIssue again, for the terminal
 	// to bring mash back with. An issue given with --issue is kept exactly
 	// as it was typed: a terminal compares the options a program says to
@@ -98,6 +104,20 @@ func parseArgs(argv []string) (args, string) {
 			return a, ""
 		case arg == "--print-config":
 			a.printConfig = true
+			return a, ""
+		case arg == "--print-template" || strings.HasPrefix(arg, "--print-template="):
+			builtins := prompt.BuiltinNames()
+			name, inline := strings.CutPrefix(arg, "--print-template=")
+			if !inline {
+				if i+1 >= len(argv) {
+					return a, fmt.Sprintf("mash: --print-template needs a built-in template: %s\n", strings.Join(builtins, " or "))
+				}
+				name = argv[i+1]
+			}
+			if _, ok := prompt.Builtin(name); !ok {
+				return a, fmt.Sprintf("mash: no built-in template %q; there's %s\n", name, strings.Join(builtins, ", "))
+			}
+			a.printTemplate = name
 			return a, ""
 		case arg == "--list":
 			a.list = true
@@ -193,6 +213,10 @@ func run(argv []string, stdout, stderr io.Writer, getenv func(string) string, tu
 		return 0
 	case a.printConfig:
 		fmt.Fprint(stdout, config.Sample)
+		return 0
+	case a.printTemplate != "":
+		text, _ := prompt.Builtin(a.printTemplate)
+		fmt.Fprint(stdout, text)
 		return 0
 	}
 
