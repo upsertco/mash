@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -37,7 +38,9 @@ Usage: mash [option] [ISSUE]
   --print-template NAME
                    print a built-in template (agent or json), to save in
                    templates/ beside the config and make your own
-  --help          show this help
+  --version        print which mash this is: its release, or the commit
+                   it was built from
+  --help         show this help
 
   show ISSUE       print one issue through a template
   list LIST        print a list's issues through a template, in the order
@@ -72,7 +75,7 @@ type tuiFunc func(client *linear.Client, cfg config.Config, openIssue string, ag
 
 // args is what the command line asked for.
 type args struct {
-	help, printConfig, list bool
+	help, version, printConfig, list bool
 	// The built-in template to print, for --print-template.
 	printTemplate string
 	openIssue     string
@@ -101,6 +104,9 @@ func parseArgs(argv []string) (args, string) {
 		switch {
 		case arg == "--help" || arg == "-h":
 			a.help = true
+			return a, ""
+		case arg == "--version":
+			a.version = true
 			return a, ""
 		case arg == "--print-config":
 			a.printConfig = true
@@ -210,6 +216,9 @@ func run(argv []string, stdout, stderr io.Writer, getenv func(string) string, tu
 		return 2
 	case a.help:
 		fmt.Fprint(stdout, usage)
+		return 0
+	case a.version:
+		fmt.Fprintln(stdout, versionLine(debug.ReadBuildInfo()))
 		return 0
 	case a.printConfig:
 		fmt.Fprint(stdout, config.Sample)

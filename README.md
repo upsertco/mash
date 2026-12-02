@@ -83,6 +83,7 @@ mash --list          print each tab and its issues, without the TUI
 mash --print-config  print a commented sample config
 mash --print-template agent
                      print a built-in template (agent or json), to make your own from
+mash --version       print which mash this is: its release, or the commit it was built from
 ```
 
 ### Keys
