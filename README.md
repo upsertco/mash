@@ -16,7 +16,22 @@ templates (JSON by default), so scripts and agents can read them too.
 
 ## Install
 
-Needs Go 1.27.3 or newer.
+With Homebrew:
+
+```sh
+brew tap upsertco/mash https://github.com/upsertco/mash
+brew install upsertco/mash/mash
+```
+
+The tap needs the URL because the formula lives in this repo
+(`Formula/mash.rb`), not in one named `homebrew-mash`. Give the formula's
+full name when installing: Homebrew takes that as you trusting it, and
+refuses a plain `brew install mash` from a tap you haven't trusted. It
+builds the latest release from source, and `brew upgrade mash` gets the
+next one. While the repo is private, git has to be able to read it over
+HTTPS.
+
+Or build it yourself, which needs Go 1.27.3 or newer:
 
 ```sh
 git clone git@github.com:upsertco/mash.git
@@ -209,3 +224,7 @@ code.
 
 Built with [Bubble Tea](https://github.com/charmbracelet/bubbletea) and
 Linear's GraphQL API.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
