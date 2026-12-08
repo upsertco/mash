@@ -15,8 +15,8 @@ class Mash < Formula
   desc "Terminal launchpad for Linear issues"
   homepage "https://github.com/upsertco/mash"
   url "https://github.com/upsertco/mash.git",
-      tag:      "v0.2.0",
-      revision: "af7e35fa2aa5a5c9410844b8becbc4d128ab173d"
+      tag:      "v0.3.0",
+      revision: "f76abd7bff5d1fac253412d71004b7401073af9c"
   license "MIT"
 
   depends_on "go" => :build
