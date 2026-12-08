@@ -28,21 +28,20 @@ The tap needs the URL because the formula lives in this repo
 full name when installing: Homebrew takes that as you trusting it, and
 refuses a plain `brew install mash` from a tap you haven't trusted. It
 builds the latest release from source, and `brew upgrade mash` gets the
-next one. While the repo is private, git has to be able to read it over
-HTTPS.
+next one.
 
-Or build it yourself, which needs Go 1.27.3 or newer:
+Or with Go 1.27.3 or newer:
 
 ```sh
-git clone git@github.com:upsertco/mash.git
-cd mash
-make install          # builds and installs to ~/.local/bin/mash
+go install github.com/upsertco/mash/cmd/mash@latest
 ```
 
-or, since the repo is private:
+Or from a checkout, which needs the same Go:
 
 ```sh
-GOPRIVATE=github.com/upsertco/* go install github.com/upsertco/mash/cmd/mash@latest
+git clone https://github.com/upsertco/mash.git
+cd mash
+make install          # builds and installs to ~/.local/bin/mash
 ```
 
 mash needs a personal API key, made in Linear's settings, in
