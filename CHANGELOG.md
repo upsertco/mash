@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/upsertco/mash/compare/v0.2.0...v0.3.0) (2026-12-08)
+
+
+### Features
+
+* add mash check, and start even when a template is wrong ([18d6fce](https://github.com/upsertco/mash/commit/18d6fce606e22a43e69e3330eab45d5715308ffc))
+
 ## [0.2.0](https://github.com/upsertco/mash/compare/v0.1.0...v0.2.0) (2026-12-02)
 
 
