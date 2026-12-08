@@ -130,6 +130,92 @@ command = "printf %s {{template.t}} > `+out+`"
 	}
 }
 
+// noPromptFetch fails the test if the issue was fetched for its templates.
+func noPromptFetch(t *testing.T, h *harness) {
+	t.Helper()
+	for _, c := range h.client.calls {
+		if strings.HasPrefix(c, "Prompt") {
+			t.Fatalf("fetched the issue for a template that can't render: %v", h.client.calls)
+		}
+	}
+}
+
+func TestAnActionWhoseTemplateDidNotLoadSaysWhyAndRunsNothing(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	h := templateRun(t, `
+[[templates]]
+name = "t"
+text = "{{.id"
+
+[[actions]]
+slug = "note"
+command = "printf %s {{template.t}} > `+out+`"
+`, "note", prompt7)
+	if s := h.m.status.Text; !strings.HasPrefix(s, "✗ note: ") || !strings.Contains(s, `[[templates]] "t"`) {
+		t.Fatalf("status = %q", s)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Fatal("the command ran")
+	}
+	noPromptFetch(t, h)
+}
+
+func TestAnActionNamingATemplateThereIsNoneOfSaysSoAndRunsNothing(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	h := templateRun(t, `
+[[actions]]
+slug = "note"
+command = "printf %s {{template.nope}} > `+out+`"
+`, "note", prompt7)
+	if s := h.m.status.Text; !strings.HasPrefix(s, `✗ note: no template "nope"`) {
+		t.Fatalf("status = %q", s)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Fatal("the command ran")
+	}
+	noPromptFetch(t, h)
+}
+
+// One broken template leaves an action that uses another working.
+func TestABrokenTemplateLeavesOtherActionsWorking(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	h := templateRun(t, `
+[[templates]]
+name = "broken"
+text = "{{.id"
+
+[[templates]]
+name = "fine"
+text = "{{.id}}"
+
+[[actions]]
+slug = "note"
+command = "printf %s {{template.fine}} > `+out+`"
+`, "note", prompt7)
+	h.wantStatus("✓ note")
+	if got := readOut(t, out); got != "PMS-7" {
+		t.Fatalf("wrote %q", got)
+	}
+}
+
+func TestStartingWithTemplateProblemsSaysHowToSeeThem(t *testing.T) {
+	one := "[[templates]]\nname = \"a\"\ntext = \"{{.id\"\n"
+	h := loaded(t, testConfig(t, one), issue(7, "A"))
+	h.wantStatus(`✗ 1 template problem: run "mash check" to see it`)
+	// On the screen, with the list it didn't stop from loading.
+	h.wantScreen(`1 template problem: run "mash check" to see it`)
+	h.wantScreen("PMS-7")
+
+	two := one + "\n[[actions]]\nslug = \"note\"\ncommand = \"echo {{template.nope}}\"\n"
+	h = loaded(t, testConfig(t, two), issue(7, "A"))
+	h.wantStatus(`✗ 2 template problems: run "mash check" to see them`)
+}
+
+func TestStartingWithSoundTemplatesSaysNothing(t *testing.T) {
+	h := loaded(t, testConfig(t, ""), issue(7, "A"))
+	h.wantStatus("")
+}
+
 func TestAPromptFetchErrorFailsTheAction(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out")
 	h := loaded(t, testConfig(t, `

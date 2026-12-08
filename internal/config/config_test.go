@@ -457,6 +457,10 @@ func TestSampleExamplesParse(t *testing.T) {
 	if len(cfg.File.Tabs) != 2 || len(cfg.File.Columns) != 1 || len(cfg.File.Sort) != 1 || len(cfg.Bindings) != 10 || !cfg.Templates.Has("short") {
 		t.Errorf("examples didn't all switch on:\n%s", src)
 	}
+	// A template that is wrong no longer fails Parse, so ask.
+	if wrong := slices.Concat(cfg.Problems, cfg.Templates.Check()); len(wrong) != 0 {
+		t.Errorf("the sample's templates have problems: %v", wrong)
+	}
 }
 
 func TestUserConfigParses(t *testing.T) {

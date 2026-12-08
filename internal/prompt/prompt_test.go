@@ -106,21 +106,50 @@ func TestTemplatesCanUseEachOther(t *testing.T) {
 	}
 }
 
-func TestTwoUserSourcesDefiningTheSameNameIsAnError(t *testing.T) {
-	dir := configDir(t, map[string]string{"templates/x.md": `{{define "part"}}a{{end}}`})
-	_, err := Load(dir, []Entry{{Name: "y", Text: `{{define "part"}}b{{end}}`}})
-	if err == nil {
-		t.Fatal("no error")
-	}
-	for _, want := range []string{`"part"`, "x.md", `[[templates]] "y"`} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("err = %v; want it to mention %s", err, want)
+// problem is the one problem among the set's that is about the template
+// name, failing the test when there isn't exactly one.
+func problem(t *testing.T, s *Set, name string) Problem {
+	t.Helper()
+	var found []Problem
+	for _, p := range s.Problems() {
+		if p.Name == name {
+			found = append(found, p)
 		}
 	}
-	// A file and an entry with the same name, too.
-	dir = configDir(t, map[string]string{"templates/same.md": "a"})
-	if _, err := Load(dir, []Entry{{Name: "same", Text: "b"}}); err == nil {
-		t.Fatal("no error for two templates named same")
+	if len(found) != 1 {
+		t.Fatalf("%d problems for %q in %v", len(found), name, s.Problems())
+	}
+	return found[0]
+}
+
+func TestTwoSourcesDefiningTheSameLayerAreBothUnusable(t *testing.T) {
+	dir := configDir(t, map[string]string{
+		"templates/x.md":    `{{define "part"}}a{{end}}x`,
+		"templates/fine.md": "fine",
+	})
+	s := mustLoad(t, dir, Entry{Name: "y", Text: `{{define "part"}}b{{end}}y`})
+	for _, name := range []string{"x", "y"} {
+		_, err := s.Render(name, sample)
+		if err == nil {
+			t.Fatalf("%s rendered, though mash can't tell whose \"part\" to use", name)
+		}
+		for _, want := range []string{`"part"`, "x.md", `[[templates]] "y"`} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s: err = %v; want it to mention %s", name, err, want)
+			}
+		}
+		problem(t, s, name)
+	}
+	if got := mustRender(t, s, "fine", sample); got != "fine" {
+		t.Fatalf("fine = %q", got)
+	}
+}
+
+func TestTwoSourcesWithTheSameNameAreBothUnusable(t *testing.T) {
+	dir := configDir(t, map[string]string{"templates/same.md": "a"})
+	s := mustLoad(t, dir, Entry{Name: "same", Text: "b"})
+	if out, err := s.Render("same", sample); err == nil {
+		t.Fatalf("same rendered %q, though there are two of it", out)
 	}
 }
 
@@ -167,19 +196,87 @@ func TestAttrEscapes(t *testing.T) {
 	}
 }
 
-func TestBadTemplateNameInDirectory(t *testing.T) {
-	dir := configDir(t, map[string]string{"templates/Bad Name.md": "x"})
-	_, err := Load(dir, nil)
-	if err == nil || !strings.Contains(err.Error(), "Bad Name.md") {
-		t.Fatalf("err = %v", err)
+func TestAFileWhoseNameCannotNameATemplateIsAProblem(t *testing.T) {
+	dir := configDir(t, map[string]string{"templates/Bad Name.md": "x", "templates/fine.md": "fine"})
+	s := mustLoad(t, dir)
+	if got := mustRender(t, s, "fine", sample); got != "fine" {
+		t.Fatalf("fine = %q", got)
+	}
+	if p := problem(t, s, ""); !strings.Contains(p.Source, "Bad Name.md") {
+		t.Fatalf("problem = %+v", p)
 	}
 }
 
-func TestParseErrorNamesTheSource(t *testing.T) {
-	dir := configDir(t, map[string]string{"templates/broken.md": "{{.id"})
-	_, err := Load(dir, nil)
+func TestATemplateThatDoesNotParseLeavesTheOthersUsable(t *testing.T) {
+	dir := configDir(t, map[string]string{"templates/broken.md": "{{.id", "templates/fine.md": "{{.id}}"})
+	s := mustLoad(t, dir)
+	if got := mustRender(t, s, "fine", sample); got != "PMS-1" {
+		t.Fatalf("fine = %q", got)
+	}
+	_, err := s.Render("broken", sample)
 	if err == nil || !strings.Contains(err.Error(), "broken.md") {
-		t.Fatalf("err = %v", err)
+		t.Fatalf("rendering broken: err = %v", err)
+	}
+	if err := s.Usable("broken"); err == nil || !strings.Contains(err.Error(), "broken.md") {
+		t.Fatalf("Usable(broken) = %v", err)
+	}
+	if err := s.Usable("fine"); err != nil {
+		t.Fatalf("Usable(fine) = %v", err)
+	}
+	if p := problem(t, s, "broken"); !strings.Contains(p.Source, "broken.md") || p.Err == nil {
+		t.Fatalf("problem = %+v", p)
+	}
+	// It is still one of the templates: an action naming it names something.
+	if !s.Has("broken") {
+		t.Fatal("broken isn't a template any more")
+	}
+}
+
+// Your own agent.md is there to change the built-in. While it is broken,
+// the built-in would be a different prompt from the one you wrote.
+func TestABrokenReplacementOfABuiltinDoesNotFallBackToIt(t *testing.T) {
+	dir := configDir(t, map[string]string{"templates/agent.md": "{{.id"})
+	s := mustLoad(t, dir,
+		Entry{Name: "whole", Text: `{{template "agent" .}}`},
+		Entry{Name: "layer", Text: `{{template "agent.issue" .}}`})
+	for _, name := range []string{"agent", "whole", "layer"} {
+		if out, err := s.Render(name, sample); err == nil {
+			t.Fatalf("%s rendered the built-in: %q", name, out)
+		}
+	}
+	if got := mustRender(t, s, "json", sample); !strings.Contains(got, `"id": "PMS-1"`) {
+		t.Fatalf("json = %q", got)
+	}
+}
+
+func TestAnEntryWhoseFileIsMissingIsAProblem(t *testing.T) {
+	s := mustLoad(t, t.TempDir(), Entry{Name: "gone", File: "gone.tmpl"}, Entry{Name: "fine", Text: "fine"})
+	if got := mustRender(t, s, "fine", sample); got != "fine" {
+		t.Fatalf("fine = %q", got)
+	}
+	if _, err := s.Render("gone", sample); err == nil || !strings.Contains(err.Error(), "gone.tmpl") {
+		t.Fatalf("rendering gone: err = %v", err)
+	}
+	problem(t, s, "gone")
+}
+
+func TestRenderingANameThatIsNoTemplateSaysWhichThereAre(t *testing.T) {
+	s := mustLoad(t, "", Entry{Name: "mine", Text: "x"})
+	_, err := s.Render("nope", sample)
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, want := range []string{`no template "nope"`, "agent", "json", "mine"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v; want it to mention %s", err, want)
+		}
+	}
+}
+
+func TestSoundTemplatesHaveNoProblems(t *testing.T) {
+	dir := configDir(t, map[string]string{"templates/fine.md": "{{.id}}"})
+	if got := mustLoad(t, dir).Problems(); len(got) != 0 {
+		t.Fatalf("problems = %v", got)
 	}
 }
 

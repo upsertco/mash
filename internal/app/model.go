@@ -10,6 +10,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"time"
 
@@ -237,6 +238,15 @@ func New(ctx context.Context, opts Options) *Model {
 	}
 	if m.cell.Width <= 0 || m.cell.Height <= 0 {
 		m.cell = images.DefaultCellSize
+	}
+	// mash starts with templates that are wrong, so that one doesn't lock
+	// the user out of everything else. `mash check` has room to say what is
+	// wrong with each; the status line only has room to point there.
+	switch n := len(opts.Config.Problems); {
+	case n == 1:
+		m.setStatus(statusErr, `✗ 1 template problem: run "mash check" to see it`)
+	case n > 1:
+		m.setStatus(statusErr, fmt.Sprintf(`✗ %d template problems: run "mash check" to see them`, n))
 	}
 	return m
 }

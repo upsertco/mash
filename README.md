@@ -98,6 +98,7 @@ mash --list          print each tab and its issues, without the TUI
 mash --print-config  print a commented sample config
 mash --print-template agent
                      print a built-in template (agent or json), to make your own from
+mash check           say what is wrong with the config and the templates
 mash --version       print which mash this is: its release, or the commit it was built from
 ```
 
@@ -171,6 +172,30 @@ mash --print-template agent > ~/.config/mash/templates/agent.md
 Saved as `agent.md` it replaces the built-in `agent`; under another name,
 such as `mine.md`, it is a new template (`-t mine`). The comment at the top
 of the file says how its parts work.
+
+### When a template is wrong
+
+A template that is wrong doesn't stop mash from starting. The TUI opens
+and says at the bottom that there is a problem; an action that uses the
+template fails with the reason and doesn't run its command; `mash show`
+and `mash list` fail only when `-t` names it. Your other templates work.
+
+To see what is wrong with each, run:
+
+```sh
+mash check
+```
+
+It reads no issue from Linear, so it needs no API key. It loads the config
+and tries every template on a made-up issue: one with everything set, and
+one with nothing. That finds mistakes that otherwise wait for the issue
+that meets them, such as a misspelled name (`{{.titel}}`) inside a
+`{{range}}`, or `.project_info` used without `{{with}}` on an issue that
+has no project. It exits 0 when nothing is wrong and 1 when something is.
+
+If your own `agent.md` is the one that is wrong, `agent` fails until you
+fix it: mash doesn't go back to the built-in, which would send a prompt
+you didn't write.
 
 ## Config
 

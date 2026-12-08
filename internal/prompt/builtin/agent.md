@@ -14,7 +14,8 @@ template, mine. Delete the layers from that file unless you mean to change
 them: they would replace agent's too.
 
 `mash --print-config` lists what a template can see, and
-`mash show PMS-123` prints it for one issue.
+`mash show PMS-123` prints it for one issue. `mash check` tries every
+template without reading an issue, and says what is wrong with each.
 */ -}}
 
 Work on Linear issue {{.id}}:

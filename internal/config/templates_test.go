@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -32,25 +33,59 @@ steps = [{ run = "printf %s {{template.agent}} | pbcopy" }]
 	}
 }
 
-func TestActionNamingAnUnknownTemplate(t *testing.T) {
-	expectErr(t, `
-[[actions]]
-slug = "say"
-command = "echo {{template.nope}}"
-`, `action "say": no template "nope"`)
-	expectErr(t, `
-[[actions]]
-slug = "say"
-steps = [{ run = "echo {{template.nope}}" }]
-`, `no template "nope"`)
+// problems is each of the config's problems as one line.
+func problems(cfg Config) []string {
+	out := make([]string, len(cfg.Problems))
+	for i, p := range cfg.Problems {
+		out[i] = p.Source + ": " + p.Err.Error()
+	}
+	return out
 }
 
-func TestTemplateParseErrorIsAConfigError(t *testing.T) {
-	expectErr(t, `
+// A template being wrong shouldn't lock you out of mash: the config
+// loads, and says what is wrong.
+func TestAnActionNamingATemplateThereIsNoneOfIsAProblemNotAnError(t *testing.T) {
+	for _, src := range []string{
+		"[[actions]]\nslug = \"say\"\ncommand = \"echo {{template.nope}}\"\n",
+		"[[actions]]\nslug = \"say\"\nsteps = [{ run = \"echo {{template.nope}}\" }]\n",
+	} {
+		cfg := parseOK(t, src)
+		got := problems(cfg)
+		if len(got) != 1 || !strings.Contains(got[0], `action "say"`) || !strings.Contains(got[0], "no template of that name; there's agent, json") {
+			t.Fatalf("%s\nproblems = %q", src, got)
+		}
+		if cfg.Problems[0].Name != "nope" {
+			t.Fatalf("problem = %+v", cfg.Problems[0])
+		}
+	}
+}
+
+func TestATemplateThatDoesNotParseIsAProblemNotAnError(t *testing.T) {
+	cfg := parseOK(t, `
 [[templates]]
 name = "t"
 text = "{{.id"
-`, `[[templates]] "t"`)
+
+[[actions]]
+slug = "say"
+command = "echo {{template.t}}"
+`)
+	// One problem: the template's. The action names a template that is
+	// there, so it has nothing of its own to report.
+	got := problems(cfg)
+	if len(got) != 1 || !strings.Contains(got[0], `[[templates]] "t"`) {
+		t.Fatalf("problems = %q", got)
+	}
+	if slugs(cfg.Actions)[0] != "say" {
+		t.Fatalf("actions = %v", slugs(cfg.Actions))
+	}
+}
+
+func TestAConfigWithSoundTemplatesHasNoProblems(t *testing.T) {
+	cfg := parseOK(t, "[[templates]]\nname = \"t\"\ntext = \"{{.id}}\"\n\n[[actions]]\nslug = \"say\"\ncommand = \"echo {{template.t}}\"\n")
+	if len(cfg.Problems) != 0 {
+		t.Fatalf("problems = %q", problems(cfg))
+	}
 }
 
 func TestTemplateNeedsTextOrFile(t *testing.T) {

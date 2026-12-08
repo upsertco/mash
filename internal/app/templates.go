@@ -25,6 +25,13 @@ func renderTemplates(ctx context.Context, client Client, set *prompt.Set, issue 
 	if len(names) == 0 {
 		return nil, nil
 	}
+	// A template that didn't load, or that there is none of, can't render
+	// whatever the issue holds: say so before asking Linear for the issue.
+	for _, n := range names {
+		if err := set.Usable(n); err != nil {
+			return nil, err
+		}
+	}
 	p, err := client.Prompt(ctx, issue.UUID)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't load %s for its templates: %w", issue.Identifier, err)

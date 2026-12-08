@@ -143,6 +143,8 @@ type Config struct {
 	File File
 	// The built-in templates, templates/*.md and File.Templates, loaded.
 	Templates *prompt.Set
+	// What is wrong with the templates.
+	Problems []prompt.Problem
 	// Built-in and user actions merged; user actions first.
 	Actions []action.Action
 	// The global keybindings: the defaults with File.Unbind and
@@ -335,10 +337,12 @@ func validate(file File, configDir string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	// A template that is wrong doesn't stop the config loading, or mash
+	// couldn't be used until it was fixed. The action that needs it fails
+	// when it runs, with the template's problem as the reason.
+	problems := slices.Clone(templates.Problems())
 	for _, a := range mine {
-		if err := checkTemplateNames(a, templates); err != nil {
-			return Config{}, err
-		}
+		problems = append(problems, missingTemplates(a, templates)...)
 	}
 
 	// Merge: user actions, then defaults that aren't disabled or replaced
@@ -360,23 +364,32 @@ func validate(file File, configDir string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	return Config{File: file, Templates: templates, Actions: actions, Bindings: bindings, Reactions: reactions}, nil
+	return Config{File: file, Templates: templates, Problems: problems, Actions: actions, Bindings: bindings, Reactions: reactions}, nil
 }
 
-// checkTemplateNames says which {{template.NAME}} in the action's commands
-// names no template.
-func checkTemplateNames(a action.Action, templates *prompt.Set) error {
+// missingTemplates is a problem for each {{template.NAME}} in the action's
+// commands that names no template. A template that is there but didn't
+// load is the template's problem, already among the set's.
+func missingTemplates(a action.Action, templates *prompt.Set) []prompt.Problem {
+	var out []prompt.Problem
+	var seen []string
 	for _, s := range a.AllSteps() {
 		if s.Kind != action.StepRun {
 			continue
 		}
 		for _, name := range action.TemplateRefs(s.Value) {
-			if !templates.Has(name) {
-				return fmt.Errorf("action %q: no template %q; there's %s", a.Slug, name, strings.Join(templates.Names(), ", "))
+			if templates.Has(name) || slices.Contains(seen, name) {
+				continue
 			}
+			seen = append(seen, name)
+			out = append(out, prompt.Problem{
+				Name:   name,
+				Source: fmt.Sprintf("action %q", a.Slug),
+				Err:    fmt.Errorf("there is no template of that name; there's %s", strings.Join(templates.Names(), ", ")),
+			})
 		}
 	}
-	return nil
+	return out
 }
 
 func columnNames() string {

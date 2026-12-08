@@ -190,8 +190,16 @@
 # time (relative to the templates folder), and {{attr .title}} escapes
 # text for an XML attribute. Keep such files in a subfolder like parts/:
 # every .md directly in templates/ is a template, so text in it with {{
-# would stop mash from starting. A misspelled key fails the action instead of sending
-# a half-filled prompt.
+# would be a template that doesn't load.
+#
+# A template that is wrong doesn't stop mash from starting. mash says at
+# the bottom of the screen that there is a problem, and an action that
+# uses the template fails with the reason, without running its command
+# or sending a half-filled prompt. To see what is wrong with each, run
+#     mash check
+# It reads no issue and needs no API key. It also tries every template on
+# a made-up issue, which finds a misspelled name (.titel) before an action
+# does, and a .project_info used without {{with}} around it.
 #
 # Templates can use each other: {{template "other" .}}, or a
 # {{define "part"}}...{{end}} block from any template file. The built-in

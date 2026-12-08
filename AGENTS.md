@@ -19,7 +19,7 @@ push to main and on pull requests.
 ## Where things are
 
 - **`cmd/mash`:** `main.go` reads the command line and starts the TUI;
-  `read.go` is `mash show` and `mash list`.
+  `read.go` is `mash show` and `mash list`; `check.go` is `mash check`.
 - **`internal/app`:** the TUI. One `Model` owns all the state: `update.go`
   handles events, `view.go` and `overlays.go` draw, `actions.go` runs
   actions. Background work is a `tea.Cmd` that sends a message back.
@@ -31,7 +31,10 @@ push to main and on pull requests.
 - **`internal/action` and `internal/resolve`:** what an action's steps are,
   and what they do to one issue. Both are pure.
 - **`internal/prompt`:** templates. The built-in ones are files in
-  `builtin/`, in the same format as a user's.
+  `builtin/`, in the same format as a user's. A template that doesn't load
+  is a `Problem` on the set, not an error, so mash still starts; `Check`
+  renders each one on a made-up issue (`madeUpIssue` in `check.go`), which
+  has to fill everything `Data` provides.
 - **`internal/resume`:** tells the terminal how to start mash again (OSC
   7577).
 - **`Formula/mash.rb`:** the Homebrew formula. This repo is its own tap.
@@ -66,7 +69,11 @@ push to main and on pull requests.
   terminal's `OSC7577_TOKEN`. mash removes the token from the environment
   of everything it starts; keep that true.
 - **The command line only reads.** `mash show` and `mash list` never change
-  Linear. Changes happen in the TUI, from a key the user pressed.
+  Linear, and `mash check` doesn't contact it at all. Changes happen in
+  the TUI, from a key the user pressed.
+- **A template that is wrong never stops mash from starting.** It is
+  reported, and what uses it fails with the reason. Don't fall back to a
+  built-in in its place: that would send a prompt the user didn't write.
 - **mash doesn't know about terminals' tooling.** Opening panes, sessions
   or workspaces in Rex, cmux or tmux is done by the user's own actions and
   scripts, not by mash.

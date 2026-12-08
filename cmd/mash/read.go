@@ -23,20 +23,24 @@ type reader interface {
 	Prompts(ctx context.Context, ids []string) ([]model.Prompt, error)
 }
 
-// checkTemplate is "" when name is a template, else the message for
-// stderr.
-func checkTemplate(cfg config.Config, name string) string {
-	if cfg.Templates.Has(name) {
-		return ""
+// checkTemplate is "" when name is a template that can render. Else it is
+// the message for stderr and the exit status: 2 for a name that is no
+// template (a mistake on the command line), 1 for one that didn't load.
+func checkTemplate(cfg config.Config, name string) (string, int) {
+	if !cfg.Templates.Has(name) {
+		return fmt.Sprintf("mash: no template %q; there's %s\n", name, strings.Join(cfg.Templates.Names(), ", ")), 2
 	}
-	return fmt.Sprintf("mash: no template %q; there's %s\n", name, strings.Join(cfg.Templates.Names(), ", "))
+	if err := cfg.Templates.Usable(name); err != nil {
+		return fmt.Sprintf("mash: template %s can't be used: %s\n`mash check` checks every template without reading an issue.\n", name, err), 1
+	}
+	return "", 0
 }
 
 // showIssue prints one issue through the template.
 func showIssue(ctx context.Context, c reader, cfg config.Config, id, templ string, out, stderr io.Writer) int {
-	if bad := checkTemplate(cfg, templ); bad != "" {
+	if bad, code := checkTemplate(cfg, templ); bad != "" {
 		fmt.Fprint(stderr, bad)
-		return 2
+		return code
 	}
 	p, err := c.Prompt(ctx, id)
 	if err != nil {
@@ -59,9 +63,9 @@ func showIssue(ctx context.Context, c reader, cfg config.Config, id, templ strin
 // listIssues prints the issues of a tab, view or project through the
 // template, in the order the TUI shows them.
 func listIssues(ctx context.Context, c reader, cfg config.Config, source, templ string, out, stderr io.Writer) int {
-	if bad := checkTemplate(cfg, templ); bad != "" {
+	if bad, code := checkTemplate(cfg, templ); bad != "" {
 		fmt.Fprint(stderr, bad)
-		return 2
+		return code
 	}
 	favs, err := c.Favorites(ctx)
 	if err != nil {

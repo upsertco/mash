@@ -61,9 +61,56 @@ type Entry struct {
 	File string
 }
 
-// Set is every template, ready to render.
+// Set is every template, ready to render. A template that couldn't be
+// loaded is in the set too, as a problem: the rest still render.
 type Set struct {
 	root *template.Template
+	// The templates that can't be used, by name.
+	broken map[string]Problem
+	// What Load found wrong, in the order it found it.
+	problems []Problem
+	// Where each of the user's templates is written, layers included, by
+	// name. The built-in ones aren't here.
+	sources map[string]string
+}
+
+// Problem is one thing wrong with a template.
+type Problem struct {
+	// The template that can't be used. "" for a file that can't be a
+	// template at all, such as one whose name isn't a template's name.
+	Name string
+	// Where it is: a file's path, or the [[templates]] entry.
+	Source string
+	// What is wrong with it.
+	Err error
+}
+
+// Problems is what Load found wrong: the templates it couldn't load.
+func (s *Set) Problems() []Problem { return s.problems }
+
+// Usable says why the template name can't be rendered: it didn't load, or
+// there is none. nil when it can.
+func (s *Set) Usable(name string) error {
+	if p, ok := s.broken[name]; ok {
+		return fmt.Errorf("%s: %w", p.Source, p.Err)
+	}
+	if !ValidName(name) || s.root.Lookup(name) == nil {
+		return fmt.Errorf("no template %q; there's %s", name, strings.Join(s.Names(), ", "))
+	}
+	return nil
+}
+
+// fail records that the template name, from source, can't be used. A
+// template already known to be broken keeps its first reason.
+func (s *Set) fail(name, source string, err error) {
+	if _, ok := s.broken[name]; ok {
+		return
+	}
+	p := Problem{Name: name, Source: source, Err: err}
+	if name != "" {
+		s.broken[name] = p
+	}
+	s.problems = append(s.problems, p)
 }
 
 // ValidName says whether name can name a template: lowercase letters,
@@ -89,17 +136,23 @@ type source struct {
 // Load reads configDir/templates/*.md, then entries, then the built-in
 // templates for whatever names those left. configDir "" reads no directory
 // (a config not loaded from a file).
+//
+// A template that can't be loaded doesn't fail Load: it becomes one of the
+// set's Problems, rendering it gives that problem as the error, and the
+// other templates work. The error Load returns is for a [[templates]] entry
+// that is written wrongly, which is a mistake in the config.
 func Load(configDir string, entries []Entry) (*Set, error) {
 	templatesDir := ""
 	if configDir != "" {
 		templatesDir = filepath.Join(configDir, "templates")
 	}
-	root := template.New("").Funcs(funcs(templatesDir)).Option("missingkey=error")
-
-	sources, err := dirSources(templatesDir)
-	if err != nil {
-		return nil, err
+	s := &Set{
+		root:    template.New("").Funcs(funcs(templatesDir)).Option("missingkey=error"),
+		broken:  map[string]Problem{},
+		sources: map[string]string{},
 	}
+
+	sources := s.dirSources(templatesDir)
 	for _, e := range entries {
 		label := fmt.Sprintf("[[templates]] %q", e.Name)
 		if !ValidName(e.Name) {
@@ -110,56 +163,91 @@ func Load(configDir string, entries []Entry) (*Set, error) {
 		}
 		text := e.Text
 		if e.File != "" {
-			path := resolve(e.File, configDir)
-			b, err := os.ReadFile(path)
+			b, err := os.ReadFile(resolve(e.File, configDir))
 			if err != nil {
-				return nil, fmt.Errorf("%s: %w", label, err)
+				s.fail(e.Name, label, err)
+				continue
 			}
 			text = string(b)
 		}
 		sources = append(sources, source{name: e.Name, label: label, text: text})
 	}
 
-	// User templates go in first, and the built-in fills only the names
-	// they leave: text/template won't let an empty tree replace a template
-	// that already exists, and {{define "agent.labels"}}{{end}} is how you
-	// blank a layer.
-	definedBy := map[string]string{} // template name → label of the source defining it
-	var bodiless []string            // sources that are only {{define}}s
+	// Parse them all before any joins the set, so that one found to be
+	// unusable later (it defines a name another does) hasn't put half of
+	// itself in.
+	type parsed struct {
+		source
+		t *template.Template
+	}
+	var good []parsed
 	for _, src := range sources {
 		t, err := template.New(src.name).Funcs(funcs(templatesDir)).Parse(src.text)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", src.label, err)
+			s.fail(src.name, src.label, err)
+			continue
 		}
-		names := []string{src.name}
-		for _, d := range t.Templates() {
-			if d.Name() != src.name {
+		good = append(good, parsed{src, t})
+	}
+
+	// A name defined twice makes both sources unusable: mash can't tell
+	// which the user meant, and picking one would render a template they
+	// didn't write.
+	definedBy := map[string]parsed{} // template name → the source defining it
+	for _, p := range good {
+		names := []string{p.name}
+		for _, d := range p.t.Templates() {
+			if d.Name() != p.name {
 				names = append(names, d.Name())
 			}
 		}
 		for _, n := range names {
-			if prev, ok := definedBy[n]; ok {
-				return nil, fmt.Errorf("template %q is defined in both %s and %s", n, prev, src.label)
+			prev, ok := definedBy[n]
+			if !ok {
+				definedBy[n] = p
+				continue
 			}
-			definedBy[n] = src.label
+			err := fmt.Errorf("template %q is defined in both %s and %s", n, prev.label, p.label)
+			s.fail(prev.name, prev.label, err)
+			s.fail(p.name, p.label, err)
 		}
-		for _, d := range t.Templates() {
+	}
+
+	// User templates go in first, and the built-in fills only the names
+	// they leave: text/template won't let an empty tree replace a template
+	// that already exists, and {{define "agent.labels"}}{{end}} is how you
+	// blank a layer.
+	root := s.root
+	var bodiless []string // sources that are only {{define}}s
+	for _, p := range good {
+		if _, bad := s.broken[p.name]; bad {
+			continue
+		}
+		for _, d := range p.t.Templates() {
 			if d.Tree == nil {
 				continue
 			}
 			// A file of only {{define}}s has an empty body of its own,
 			// which shouldn't blank a built-in of the same name (agent.md
 			// holding layers).
-			if d.Name() == src.name && parse.IsEmptyTree(d.Tree.Root) {
-				bodiless = append(bodiless, src.name)
+			if d.Name() == p.name && parse.IsEmptyTree(d.Tree.Root) {
+				bodiless = append(bodiless, p.name)
 				continue
 			}
+			s.sources[d.Name()] = p.label
 			if _, err := root.AddParseTree(d.Name(), d.Tree); err != nil {
-				return nil, fmt.Errorf("%s: %w", src.label, err)
+				return nil, fmt.Errorf("%s: %w", p.label, err)
 			}
 		}
 	}
 	for _, name := range BuiltinNames() {
+		// The user's own version of a built-in is there to change it, layers
+		// included. While theirs is broken the built-in stays out, so that
+		// nothing renders a prompt they didn't write: the template, and any
+		// that uses it or its layers, fails until theirs is fixed.
+		if _, bad := s.broken[name]; bad {
+			continue
+		}
 		text, _ := Builtin(name)
 		t, err := template.New(name).Funcs(funcs(templatesDir)).Parse(text)
 		if err != nil {
@@ -180,21 +268,23 @@ func Load(configDir string, entries []Entry) (*Set, error) {
 			}
 		}
 	}
-	return &Set{root: root}, nil
+	return s, nil
 }
 
 // dirSources is each *.md file in dir, named after the file. A missing
-// directory has none.
-func dirSources(dir string) ([]source, error) {
+// directory has none. A file that can't be read, or can't be a template,
+// is a problem and not a source.
+func (s *Set) dirSources(dir string) []source {
 	if dir == "" {
-		return nil, nil
+		return nil
 	}
 	files, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		s.fail("", dir, err)
+		return nil
 	}
 	var out []source
 	for _, f := range files {
@@ -204,29 +294,38 @@ func dirSources(dir string) ([]source, error) {
 		path := filepath.Join(dir, f.Name())
 		name := strings.TrimSuffix(f.Name(), ".md")
 		if !ValidName(name) {
-			return nil, fmt.Errorf("%s: name template files with lowercase letters, digits, dashes and underscores", path)
+			s.fail("", path, errors.New("name template files with lowercase letters, digits, dashes and underscores"))
+			continue
 		}
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return nil, err
+			s.fail(name, path, err)
+			continue
 		}
 		out = append(out, source{name: name, label: path, text: string(b)})
 	}
-	return out, nil
+	return out
 }
 
-// Has says whether name is a template an action can use: a file, an
-// entry or the built-in, not a layer.
+// Has says whether name is a template an action can name: a file, an
+// entry or the built-in, not a layer. One that didn't load is still a
+// template; Usable says whether it can be rendered.
 func (s *Set) Has(name string) bool {
-	return ValidName(name) && s.root.Lookup(name) != nil
+	_, broken := s.broken[name]
+	return broken || ValidName(name) && s.root.Lookup(name) != nil
 }
 
-// Names is every template an action can use, sorted.
+// Names is every template an action can name, sorted.
 func (s *Set) Names() []string {
 	var names []string
 	for _, t := range s.root.Templates() {
 		if ValidName(t.Name()) {
 			names = append(names, t.Name())
+		}
+	}
+	for name := range s.broken {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
 		}
 	}
 	slices.Sort(names)
@@ -235,6 +334,9 @@ func (s *Set) Names() []string {
 
 // Render runs the template name on the issue.
 func (s *Set) Render(name string, p model.Prompt) (string, error) {
+	if err := s.Usable(name); err != nil {
+		return "", err
+	}
 	return s.execute(name, Data(p))
 }
 
@@ -250,6 +352,9 @@ type List struct {
 // RenderList runs the template name on a list: `.name`, `.capped`, and
 // `.issues`, each issue the same shape Render gives.
 func (s *Set) RenderList(name string, l List) (string, error) {
+	if err := s.Usable(name); err != nil {
+		return "", err
+	}
 	issues := make([]map[string]any, len(l.Issues))
 	for i, p := range l.Issues {
 		issues[i] = Data(p)

@@ -27,6 +27,7 @@ const usage = `mash - a terminal launchpad for your Linear issues
 Usage: mash [option] [ISSUE]
        mash show ISSUE [-t TEMPLATE]
        mash list LIST  [-t TEMPLATE]
+       mash check
 
   (no option)      open the TUI
   ISSUE            open the TUI on one issue, full screen: PMS-123 or its
@@ -50,8 +51,14 @@ Usage: mash [option] [ISSUE]
   -t, --template   the template: json (the default: everything, as
                    JSON), agent (Linear's agent prompt), or one of yours
                    from templates/ beside the config
+  check            say what is wrong with the config and the templates.
+                   It tries every template on a made-up issue, so it
+                   reads nothing from Linear and needs no API key. It
+                   exits 0 when nothing is wrong and 1 when something is
 
 show and list only read from Linear; they print nothing but the result.
+A template that is wrong doesn't stop mash from starting: what uses it
+fails with the reason, and check says what to fix.
 
 Needs LINEAR_API_KEY (a personal API key from Linear settings).
 Config: $XDG_CONFIG_HOME/mash/config.toml or ~/.config/mash/config.toml
@@ -85,7 +92,8 @@ type args struct {
 	// start it with against the ones it was started with (Rex does), and
 	// won't bring it back when they differ.
 	again []string
-	// "show" or "list", with what to show or list and the template.
+	// "show" or "list", with what to show or list and the template; or
+	// "check", which takes neither.
 	command, target, template string
 }
 
@@ -94,6 +102,15 @@ type args struct {
 func parseArgs(argv []string) (args, string) {
 	if len(argv) > 0 && (argv[0] == "show" || argv[0] == "list") {
 		return parseRead(argv[0], argv[1:])
+	}
+	if len(argv) > 0 && argv[0] == "check" {
+		switch {
+		case len(argv) == 1:
+			return args{command: "check"}, ""
+		case argv[1] == "--help" || argv[1] == "-h":
+			return args{help: true}, ""
+		}
+		return args{}, "mash: check takes no arguments: it checks the config and every template\n"
 	}
 	var a args
 	for i := 0; i < len(argv); i++ {
@@ -227,6 +244,14 @@ func run(argv []string, stdout, stderr io.Writer, getenv func(string) string, tu
 		text, _ := prompt.Builtin(a.printTemplate)
 		fmt.Fprint(stdout, text)
 		return 0
+	case a.command == "check":
+		// Before the API key: check reads nothing from Linear.
+		path, err := config.DefaultPath()
+		if err != nil {
+			fmt.Fprintln(stderr, "mash: can't find a config directory (HOME is not set)")
+			return 1
+		}
+		return checkConfig(path, stdout, stderr)
 	}
 
 	apiKey := getenv("LINEAR_API_KEY")
