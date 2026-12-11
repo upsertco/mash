@@ -136,8 +136,8 @@ Default action keys, which you can rebind:
 | `e` | react to a comment |
 | `b` | bookmark |
 
-The actions menu shows each action's key beside it. The keys work from the
-issue list; inside the menu, typing searches.
+The actions menu shows each action's key beside it, with `ctrl+s` written
+`^s`. The keys work from the issue list; inside the menu, typing searches.
 
 `D` sets how long the SLA runs, counted from now: pick a length, type one
 (`36h`, `5d`, `2w`), or pick No SLA to remove it.

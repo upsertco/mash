@@ -103,6 +103,14 @@ func TestString(t *testing.T) {
 	}
 }
 
+func TestAKeysShortNameWritesCtrlAsACaret(t *testing.T) {
+	for s, want := range map[string]string{"ctrl+b": "^b", "a": "a", "S": "S"} {
+		if got := mustParse(t, s).Short(); got != want {
+			t.Errorf("%s: short name %q, want %q", s, got, want)
+		}
+	}
+}
+
 func TestDefaultBindingsParse(t *testing.T) {
 	for _, b := range DefaultBindings() {
 		if k := mustParse(t, b.Key); k.IsFixed() {

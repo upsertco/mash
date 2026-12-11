@@ -89,6 +89,15 @@ func (k Key) String() string {
 	return string(k.Rune)
 }
 
+// Short is the key's name where room is tight, such as the actions menu's
+// column of keys: ctrl+s is "^s", as terminals have long written it.
+func (k Key) Short() string {
+	if k.Ctrl {
+		return "^" + string(k.Rune)
+	}
+	return string(k.Rune)
+}
+
 // Binding is a key bound to the slug of an action, as config writes it.
 type Binding struct {
 	Key    string `toml:"key"`

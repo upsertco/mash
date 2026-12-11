@@ -31,7 +31,7 @@ func TestMenuEntriesCarryTheKeyBoundToThem(t *testing.T) {
 		keyOf[e.Slug] = e.Key
 	}
 	for slug, want := range map[string]string{
-		"assign": "a", "status": "S", "milestone": "M", "blocked": "ctrl+b", "triage": "t",
+		"assign": "a", "status": "S", "milestone": "M", "blocked": "^b", "triage": "t",
 		// Nothing is bound to these.
 		"misrouted": "", "copy-id": "",
 	} {
@@ -53,8 +53,8 @@ func TestAnActionBoundToTwoKeysShowsTheFirst(t *testing.T) {
 func TestTheMenuShowsEachActionsKeyToItsLeft(t *testing.T) {
 	h := loaded(t, testConfig(t, ""), issue(1, "A"))
 	h.keys("space")
-	// The column is as wide as the longest key, ctrl+b.
-	for _, want := range []string{"a       assign…", "S       status…", "M       milestone…", "ctrl+b  blocked", "t       triage"} {
+	// The column is as wide as the longest key: ctrl+b, written ^b.
+	for _, want := range []string{"a   assign…", "S   status…", "M   milestone…", "^b  blocked", "t   triage"} {
 		h.wantScreen(want)
 	}
 	// An action with no key leaves the column blank, and still lines up.
@@ -63,7 +63,7 @@ func TestTheMenuShowsEachActionsKeyToItsLeft(t *testing.T) {
 	if boundCol != unboundCol {
 		t.Errorf("slugs don't line up: column %d and %d\n%s\n%s", boundCol, unboundCol, bound, unbound)
 	}
-	if strings.Contains(unbound, "ctrl") || !strings.Contains(unbound, "          misrouted") {
+	if strings.Contains(unbound, "^") || !strings.Contains(unbound, "│       misrouted") {
 		t.Errorf("an unbound action's key column isn't blank: %q", unbound)
 	}
 }
@@ -71,8 +71,8 @@ func TestTheMenuShowsEachActionsKeyToItsLeft(t *testing.T) {
 func TestTheKeyShownIsNotSearched(t *testing.T) {
 	h := loaded(t, testConfig(t, ""), issue(1, "A"))
 	h.keys("space")
-	// "ctrl" is the key of blocked, and in no slug or description.
-	h.typeText("ctrl")
+	// "^b" is the key of blocked, and in no slug or description.
+	h.typeText("^b")
 	h.wantScreen("No match.")
 }
 

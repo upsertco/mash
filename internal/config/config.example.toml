@@ -22,7 +22,8 @@
 
 # Open the action menu with space and type to search it (fuzzy: "blk"
 # finds "blocked"); enter runs the one highlighted. An action bound to a
-# key (see [[keybindings]] below) shows that key beside it.
+# key (see [[keybindings]] below) shows that key beside it, with ctrl+b
+# written ^b.
 #
 # Built-in action slugs, for keybindings:
 #     assign  status  priority  sla  milestone  team  comment  reply

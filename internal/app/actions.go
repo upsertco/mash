@@ -36,8 +36,9 @@ type MenuEntry struct {
 	Slug        string
 	Description string
 	Builtin     bool
-	// The key that runs it from the list, as config writes it; "" when
-	// none is bound. Shown as a reminder: inside the menu, typing searches.
+	// The key that runs it from the list, in its short form ("^s" for
+	// ctrl+s); "" when none is bound. Shown as a reminder: inside the menu,
+	// typing searches.
 	Key string
 }
 
@@ -48,7 +49,7 @@ func menuEntries(cfg config.Config) []MenuEntry {
 	keyOf := map[string]string{}
 	for _, b := range cfg.Bindings {
 		if _, ok := keyOf[b.Action]; !ok {
-			keyOf[b.Action] = b.Key.String()
+			keyOf[b.Action] = b.Key.Short()
 		}
 	}
 	out := make([]MenuEntry, 0, len(config.BuiltinActions)+len(cfg.Actions))
