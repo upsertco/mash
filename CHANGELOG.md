@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/upsertco/mash/compare/v0.3.0...v0.4.0) (2026-12-11)
+
+
+### Features
+
+* add a built-in action to change an issue's milestone ([6dbdba8](https://github.com/upsertco/mash/commit/6dbdba86be223b1785712311b8e7f1c4ec05c33d))
+* show each action's key beside it in the actions menu ([76ffb8c](https://github.com/upsertco/mash/commit/76ffb8c4ea832ed28a45a4eac3ce9db9904689c2))
+
 ## [0.3.0](https://github.com/upsertco/mash/compare/v0.2.0...v0.3.0) (2026-12-08)
 
 
