@@ -36,14 +36,24 @@ type MenuEntry struct {
 	Slug        string
 	Description string
 	Builtin     bool
+	// The key that runs it from the list, as config writes it; "" when
+	// none is bound. Shown as a reminder: inside the menu, typing searches.
+	Key string
 }
 
 // menuEntries is the action menu: the built-in actions, then config's in
-// config order, each described by its steps.
+// config order, each described by its steps and with the key bound to it.
 func menuEntries(cfg config.Config) []MenuEntry {
+	// An action bound to several keys shows the first.
+	keyOf := map[string]string{}
+	for _, b := range cfg.Bindings {
+		if _, ok := keyOf[b.Action]; !ok {
+			keyOf[b.Action] = b.Key.String()
+		}
+	}
 	out := make([]MenuEntry, 0, len(config.BuiltinActions)+len(cfg.Actions))
 	for _, b := range config.BuiltinActions {
-		e := MenuEntry{Slug: b, Builtin: true}
+		e := MenuEntry{Slug: b, Builtin: true, Key: keyOf[b]}
 		if b == "bookmark" {
 			// Done at once, with nothing to pick, so it's described like
 			// config's actions rather than drawn with "…".
@@ -52,7 +62,7 @@ func menuEntries(cfg config.Config) []MenuEntry {
 		out = append(out, e)
 	}
 	for _, a := range cfg.Actions {
-		out = append(out, MenuEntry{Slug: a.Slug, Description: action.Describe(a.AllSteps())})
+		out = append(out, MenuEntry{Slug: a.Slug, Description: action.Describe(a.AllSteps()), Key: keyOf[a.Slug]})
 	}
 	return out
 }

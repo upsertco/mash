@@ -292,7 +292,8 @@ func TestMenuShowsASearchBoxThenEachActionsSlugAndDescription(t *testing.T) {
 	// Typing narrows the list, best match first, with no divider.
 	m.input.SetValue("msr")
 	rows = drawn(m, 60, 24)
-	if !anyRowHas(rows, "▌  misrouted") || anyRowHas(rows, "assign…") || anyRowHas(rows, "│   ───────") {
+	// Nothing is bound to misrouted, so its place in the key column is blank.
+	if !anyRowHas(rows, "▌     misrouted") || anyRowHas(rows, "assign…") || anyRowHas(rows, "│   ───────") {
 		t.Fatalf("narrowed menu:\n%s", strings.Join(rows, "\n"))
 	}
 

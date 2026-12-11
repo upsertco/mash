@@ -346,7 +346,7 @@ func (m *Model) sizeInput() {
 	case modeFilter:
 		w = m.width - 30
 	case modeMenu:
-		outer, _ := m.menuGeometry(menuEntries(m.cfg))
+		outer, _, _ := m.menuGeometry(menuEntries(m.cfg))
 		w = outer.w - 2 - 4
 	case modePick:
 		w = m.pickerGeometry(m.pickView()).w - 2 - 4

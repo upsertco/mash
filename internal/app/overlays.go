@@ -72,23 +72,30 @@ func (m *Model) drawParagraph(s *screen, title, text string) {
 }
 
 // menuGeometry is the action menu's box, sized for the full list so it
-// doesn't jump around as you type.
-func (m *Model) menuGeometry(all []MenuEntry) (outer rect, nameW int) {
+// doesn't jump around as you type. keyCol is the room the column of keys
+// takes, its gap included: 0 when no action has a key.
+func (m *Model) menuGeometry(all []MenuEntry) (outer rect, keyCol, nameW int) {
 	descW := 0
 	for _, e := range all {
+		keyCol = max(keyCol, ansi.StringWidth(e.Key))
 		nameW = max(nameW, ansi.StringWidth(cleanLine(e.Slug)))
 		descW = max(descW, ansi.StringWidth(cleanLine(e.Description)))
 	}
-	want := 3 + nameW + 2 + max(descW, 1) + 2
-	width := min(max(0, m.width-4), max(36, min(want, 72)))
+	if keyCol > 0 {
+		keyCol += 2
+	}
+	want := 3 + keyCol + nameW + 2 + max(descW, 1) + 2
+	// The keys widen the box rather than take room from the descriptions.
+	width := min(max(0, m.width-4), max(36, min(want, 72+keyCol)))
 	full := len(all) + 1 // and the divider
 	rows := min(max(0, m.height-5), full)
-	return m.centered(width, rows+3), nameW // borders and the search line
+	return m.centered(width, rows+3), keyCol, nameW // borders and the search line
 }
 
-// drawMenu draws the actions menu: a search box, then the actions. With
-// nothing typed: built-ins, a divider, then config's in order; with a
-// search: the fuzzy matches, best first. The cursor row is highlighted.
+// drawMenu draws the actions menu: a search box, then the actions, each
+// with the key that runs it from the list to its left. With nothing typed:
+// built-ins, a divider, then config's in order; with a search: the fuzzy
+// matches, best first. The cursor row is highlighted.
 func (m *Model) drawMenu(s *screen) {
 	ticket := ""
 	if issue, ok := m.selected(); ok {
@@ -106,7 +113,8 @@ func (m *Model) drawMenu(s *screen) {
 	}
 	divider := !searching && builtins > 0 && builtins < len(shown)
 
-	outer, nameW := m.menuGeometry(all)
+	outer, keyCol, nameW := m.menuGeometry(all)
+	slugCol := 3 + keyCol
 	s.box(outer.x, outer.y, outer.w, outer.h, accentText)
 	title := " Actions "
 	if ticket != "" {
@@ -151,12 +159,14 @@ func (m *Model) drawMenu(s *screen) {
 			name = selText
 			s.print(list.x, y, 1, "▌", none.Foreground(accent))
 		}
+		// Gray on every row: the cursor row's slug is the one bold line.
+		s.print(list.x+3, y, list.w-3, e.Key, dim)
 		if e.Builtin && e.Description == "" {
-			s.print(list.x+3, y, list.w-3, e.Slug+"…", name)
+			s.print(list.x+slugCol, y, list.w-slugCol, e.Slug+"…", name)
 			continue
 		}
-		s.print(list.x+3, y, list.w-3, e.Slug, name)
-		descCol := 3 + nameW + 2
+		s.print(list.x+slugCol, y, list.w-slugCol, e.Slug, name)
+		descCol := slugCol + nameW + 2
 		s.print(list.x+descCol, y, list.w-descCol, e.Description, dim)
 	}
 }

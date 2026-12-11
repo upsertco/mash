@@ -21,7 +21,8 @@
 # (`cmd >/dev/null 2>&1 &`) or the action will show as running until it ends.
 
 # Open the action menu with space and type to search it (fuzzy: "blk"
-# finds "blocked"); enter runs the one highlighted.
+# finds "blocked"); enter runs the one highlighted. An action bound to a
+# key (see [[keybindings]] below) shows that key beside it.
 #
 # Built-in action slugs, for keybindings:
 #     assign  status  priority  sla  milestone  team  comment  reply
