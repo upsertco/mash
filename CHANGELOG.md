@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/upsertco/mash/compare/v0.4.0...v0.5.0) (2026-12-11)
+
+
+### Features
+
+* write ctrl as ^ in the actions menu's key column ([290777c](https://github.com/upsertco/mash/commit/290777ce614853ecd19b04b4ea8b12dc07d26783))
+
 ## [0.4.0](https://github.com/upsertco/mash/compare/v0.3.0...v0.4.0) (2026-12-11)
 
 
