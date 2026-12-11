@@ -19,16 +19,18 @@ templates (JSON by default), so scripts and agents can read them too.
 With Homebrew:
 
 ```sh
-brew tap upsertco/mash https://github.com/upsertco/mash
-brew install upsertco/mash/mash
+brew install upsertco/tap/mash
 ```
 
-The tap needs the URL because the formula lives in this repo
-(`Formula/mash.rb`), not in one named `homebrew-mash`. Give the formula's
-full name when installing: Homebrew takes that as you trusting it, and
-refuses a plain `brew install mash` from a tap you haven't trusted. It
-builds the latest release from source, and `brew upgrade mash` gets the
-next one.
+The formula is in [upsertco/homebrew-tap](https://github.com/upsertco/homebrew-tap).
+Give its full name when installing: Homebrew takes that as you trusting
+the tap, and refuses a plain `brew install mash` from a tap you haven't
+trusted. It builds the latest release from source, and `brew upgrade mash`
+gets the next one.
+
+The formula used to live in this repo, tapped as `upsertco/mash`. If you
+installed it from there, `brew update` moves it to `upsertco/tap`, and
+`brew untap upsertco/mash` then removes the old tap.
 
 Or with Go 1.27.3 or newer:
 

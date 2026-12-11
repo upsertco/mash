@@ -1,12 +1,13 @@
 #!/bin/sh
-# point-formula.sh TAG COMMIT [FORMULA]
+# point-formula.sh TAG COMMIT FORMULA
 #
-# Rewrites the Homebrew formula (Formula/mash.rb unless FORMULA is given) so
-# it builds the release tagged TAG, whose commit is COMMIT. Homebrew checks
-# that the tag still points at that commit before it builds.
+# Rewrites the Homebrew formula FORMULA so it builds the release tagged TAG,
+# whose commit is COMMIT. Homebrew checks that the tag still points at that
+# commit before it builds.
 #
 # It only edits the file. The "Homebrew formula" job in workflows/ci.yml
-# works out the tag and the commit, runs this, and commits the result.
+# works out the tag and the commit, runs this on Formula/mash.rb in a
+# checkout of upsertco/homebrew-tap, and commits the result there.
 set -eu
 
 fail() {
@@ -14,10 +15,10 @@ fail() {
 	exit 1
 }
 
-[ $# -ge 2 ] || fail "usage: point-formula.sh TAG COMMIT [FORMULA]"
+[ $# -eq 3 ] || fail "usage: point-formula.sh TAG COMMIT FORMULA"
 tag=$1
 commit=$2
-formula=${3:-Formula/mash.rb}
+formula=$3
 
 # Both values go into a sed script, so they may hold only what they should.
 echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' ||

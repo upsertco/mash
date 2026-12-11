@@ -37,7 +37,9 @@ push to main and on pull requests.
   has to fill everything `Data` provides.
 - **`internal/resume`:** tells the terminal how to start mash again (OSC
   7577).
-- **`Formula/mash.rb`:** the Homebrew formula. This repo is its own tap.
+- **The Homebrew formula** is `Formula/mash.rb` in upsertco/homebrew-tap.
+  `tap_migrations.json` here sends installs from when this repo was its own
+  tap (`upsertco/mash`) there.
   If Homebrew's mash is installed on your machine it comes first on PATH,
   and `make install` warns that your build isn't the one that runs.
 - **The rest of `internal/`:** small pure helpers for the list and preview
@@ -155,8 +157,8 @@ pull request named `chore(main): release X.Y.Z`. Merging it writes
 `CHANGELOG.md` or `.release-please-manifest.json` by hand.
 
 A minute or two after a release is tagged, the "Homebrew formula" job in
-CI commits `chore: point the Homebrew formula at vX.Y.Z` to main, which
-moves `Formula/mash.rb` to the new tag and its commit so `brew upgrade
-mash` follows each release. So after merging a release pull request, pull
-main again before you start the next piece of work. Don't edit the
-formula's tag or revision by hand; `.github/point-formula.sh` writes them.
+CI commits `mash X.Y.Z` to upsertco/homebrew-tap, which moves its
+`Formula/mash.rb` to the new tag and its commit so `brew upgrade mash`
+follows each release. It pushes with `TAP_TOKEN`, a secret of the
+upsertco organization that can write to homebrew-tap. Don't edit the formula's tag or
+revision by hand; `.github/point-formula.sh` writes them.

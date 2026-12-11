@@ -62,29 +62,33 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  # Points the Homebrew formula (Formula/mash.rb) at the newest release.
-  # release-please can't do it in the release pull request: the formula names
-  # the release's commit, and that commit doesn't exist until the pull
-  # request is merged. So this runs after it on every push, and commits only
-  # when the formula is behind the version in the manifest. If a run fails,
-  # the formula stays on the release before, which still installs, and the
-  # next push to main catches it up.
+  # Points the Homebrew formula, Formula/mash.rb in upsertco/homebrew-tap, at
+  # the newest release. release-please can't do it in the release pull
+  # request: the formula names the release's commit, and that commit doesn't
+  # exist until the pull request is merged. So this runs after it on every
+  # push, and commits only when the formula is behind the version in the
+  # manifest. If a run fails, the formula stays on the release before, which
+  # still installs, and the next push to main catches it up.
   #
-  # The commit is pushed with the workflow's own token, and GitHub starts no
-  # run for such a push, so this can't loop.
+  # The workflow's own token can't push to another repo, so it pushes with
+  # TAP_TOKEN, a secret of the upsertco organization that can write to
+  # homebrew-tap.
   formula:
     name: Homebrew formula
     if: github.event_name == 'push'
     needs: release-please
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7
         with:
           ref: main
           # All of it, for the tags.
           fetch-depth: 0
+      - uses: actions/checkout@v7
+        with:
+          repository: upsertco/homebrew-tap
+          token: ${{ secrets.TAP_TOKEN }}
+          path: tap
       - name: Point the formula at the newest release
         run: |
           tag="v$(jq -r '."."' .release-please-manifest.json)"
@@ -92,12 +96,14 @@ jobs:
             echo "::notice::There is no tag $tag yet, so the formula stays as it is."
             exit 0
           fi
-          .github/point-formula.sh "$tag" "$commit"
+          .github/point-formula.sh "$tag" "$commit" tap/Formula/mash.rb
+          cd tap
           if git diff --quiet -- Formula/mash.rb; then
             echo "The formula already builds $tag."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "chore: point the Homebrew formula at $tag" Formula/mash.rb
-          git push origin HEAD:main
+          # The tap's commits are named for the formula and version.
+          git commit -m "mash ${tag#v}" Formula/mash.rb
+          git push origin HEAD
