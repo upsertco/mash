@@ -19,6 +19,8 @@ const (
 	AskAssignee Ask = "assignee"
 	AskPriority Ask = "priority"
 	AskSLA      Ask = "sla"
+	// One of the milestones of the issue's project, or none.
+	AskMilestone Ask = "milestone"
 )
 
 type Priority string

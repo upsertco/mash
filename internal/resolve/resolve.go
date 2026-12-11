@@ -30,6 +30,12 @@ type Ticket struct {
 	// When the SLA runs out; "" when there's none.
 	SLABreachesAt string
 	Current       model.IssueLabels
+	// Its project's name ("" when it has none), that project's milestones
+	// in order, and the one it's in ("" for none). Only TicketNow knows
+	// these: the list doesn't.
+	Project     string
+	Milestones  []model.MilestoneChoice
+	MilestoneID string
 }
 
 // TicketOf is the ticket as the list shows it. Its labels and cycle aren't
@@ -63,6 +69,10 @@ func TicketNow(identifier string, now model.IssueNow) Ticket {
 		Current:    now.Current,
 
 		SLABreachesAt: now.SLABreachesAt,
+
+		Project:     now.Project,
+		Milestones:  now.Milestones,
+		MilestoneID: now.MilestoneID,
 	}
 }
 
@@ -200,6 +210,7 @@ const (
 	itemAssign
 	itemPriority
 	itemSLA
+	itemMilestone
 	itemAdd
 	itemRemove
 )
@@ -235,6 +246,8 @@ type resolver struct {
 	priority *action.Priority
 	// How long the SLA is set to run from now; 0 removes it.
 	sla *time.Duration
+	// The id of the milestone it's put in; "" takes it out of its milestone.
+	milestone *string
 	// The ticket's labels as the steps so far leave them.
 	labels   []model.Label
 	replaced []replaced
@@ -281,6 +294,8 @@ func (r *resolver) step(i int, s action.Step) *Result {
 			return r.askPriority(i)
 		case action.AskSLA:
 			return r.askSLA(i)
+		case action.AskMilestone:
+			return r.askMilestone(i)
 		}
 		return r.fail("can't ask for %q", string(s.Ask))
 	}
@@ -324,6 +339,33 @@ func (r *resolver) askSLA(i int) *Result {
 		return r.notOffered()
 	}
 	r.setSLA(d)
+	return nil
+}
+
+// askMilestone asks which of the project's milestones the issue goes in,
+// or none. An answer is the milestone's id, "" for none. Milestones belong
+// to a project, so an issue outside one has nothing to pick from.
+func (r *resolver) askMilestone(i int) *Result {
+	t := r.in.Ticket
+	if t.Project == "" {
+		return r.fail("%s isn't in a project, so it has no milestones to pick from", t.Identifier)
+	}
+	if len(t.Milestones) == 0 {
+		return r.fail("%s has no milestones", t.Project)
+	}
+	id, ok := r.answer(i)
+	if !ok {
+		opts := []picker.Option{{ID: "", Label: "No milestone", Current: t.MilestoneID == ""}}
+		for _, m := range t.Milestones {
+			opts = append(opts, picker.Option{ID: m.ID, Label: m.Name, Current: m.ID == t.MilestoneID})
+		}
+		return r.ask(i, "Set milestone", opts)
+	}
+	if id != "" && !slices.ContainsFunc(t.Milestones, func(m model.MilestoneChoice) bool { return m.ID == id }) {
+		return r.notOffered()
+	}
+	r.milestone = &id
+	r.note(itemMilestone)
 	return nil
 }
 
@@ -818,6 +860,9 @@ func (r *resolver) finish() Result {
 			c.SLA = &model.SLAChange{Clear: true}
 		}
 	}
+	if id := r.milestone; id != nil && *id != t.MilestoneID {
+		c.MilestoneID = id
+	}
 	for _, l := range r.labels {
 		if !r.onTicket(l.ID) {
 			c.AddLabelIDs = append(c.AddLabelIDs, l.ID)
@@ -896,6 +941,14 @@ func (r *resolver) summarize(c model.Changes, fallback *model.State, dup *Origin
 			default:
 				lines = append(lines, "SLA → "+action.SLAName(c.SLA.For)+" from now")
 			}
+		case itemMilestone:
+			switch {
+			case c.MilestoneID == nil:
+			case *c.MilestoneID == "":
+				lines = append(lines, "milestone removed")
+			default:
+				lines = append(lines, "milestone → "+r.milestoneName(*c.MilestoneID))
+			}
 		case itemAdd:
 			l := it.label
 			if !slices.Contains(c.AddLabelIDs, l.ID) || told[l.ID] {
@@ -941,8 +994,18 @@ func (r *resolver) summarize(c model.Changes, fallback *model.State, dup *Origin
 	return lines
 }
 
-// note gives kind a summary place; team, status, assign, priority and SLA
-// get one each, however many steps set them.
+// milestoneName is the name of the project's milestone id.
+func (r *resolver) milestoneName(id string) string {
+	for _, m := range r.in.Ticket.Milestones {
+		if m.ID == id {
+			return m.Name
+		}
+	}
+	return id
+}
+
+// note gives kind a summary place; team, status, assign, priority, SLA and
+// milestone get one each, however many steps set them.
 func (r *resolver) note(kind itemKind) {
 	for _, it := range r.items {
 		if it.kind == kind {

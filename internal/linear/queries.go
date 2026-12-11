@@ -176,13 +176,19 @@ const labelsQuery = `query($id: ID, $after: String) {
 const teamsQuery = "query { teams(first: 250) { pageInfo { hasNextPage } nodes { id key name } } }"
 
 // issueNowQuery is what a run needs of the issue as it is now. An issue has
-// far fewer than 250 labels, so one page is all of them.
+// far fewer than 250 labels, so one page is all of them. A project's
+// milestones are what the milestone picker offers; one with more than 50
+// shows its first 50.
 const issueNowQuery = `query($id: String!) {
   issue(id: $id) {
     team { id key }
     state { id name type }
     assignee { id }
-    priority slaBreachesAt` + "\n    labels(first: 250) { " + labelFields + " }\n    cycle { id }\n  }\n}"
+    priority slaBreachesAt` + "\n    labels(first: 250) { " + labelFields + " }\n    cycle { id }" + `
+    project { name projectMilestones(first: 50) { nodes { id name sortOrder } } }
+    projectMilestone { id }
+  }
+}`
 
 const applyMutation = `mutation($id: String!, $input: IssueUpdateInput!) {
   issueUpdate(id: $id, input: $input) {

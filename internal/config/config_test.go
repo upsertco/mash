@@ -54,6 +54,15 @@ func TestEmptyConfigGivesBuiltinActions(t *testing.T) {
 	}
 }
 
+func TestAStepCanAskForTheMilestone(t *testing.T) {
+	cfg := parseOK(t, "[[actions]]\nslug = \"schedule\"\nsteps = [{ ask = \"milestone\" }]\n")
+	got := cfg.Actions[0].Steps
+	if want := []action.Step{{Kind: action.StepAsk, Ask: action.AskMilestone}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("steps = %+v, want %+v", got, want)
+	}
+	expectErr(t, "[[actions]]\nslug = \"milestone\"\ncommand = \"true\"\n", `action "milestone": that's a built-in action; pick another slug`)
+}
+
 func TestStepsParseAndLegacyCommandWorks(t *testing.T) {
 	cfg := parseOK(t, `
 [[actions]]
@@ -174,7 +183,7 @@ func TestBadStepsAreCaught(t *testing.T) {
 		{`{ add_labels = "Bug" }`, `write add_labels like { add_labels = ["Bug"] }`},
 		{`{ unassign = false }`, "write unassign like { unassign = true }"},
 		{`{ priority = "soon" }`, `priority "soon": use none, urgent, high, medium or low`},
-		{`{ ask = "cycle" }`, `ask "cycle": use status, team, labels, assignee, priority or sla`},
+		{`{ ask = "cycle" }`, `ask "cycle": use status, team, labels, assignee, priority, sla or milestone`},
 		{`{ sla = "soon" }`, `sla "soon": use how long it runs`},
 		{`{ sla = "0h" }`, `sla "0h": use how long it runs`},
 		{`{ sla = 24 }`, `write sla like { sla = "24h" }`},
@@ -228,6 +237,8 @@ func TestBadActionStepsAreCaughtOnLoad(t *testing.T) {
 		`action "a": runs "copy-url", which disable_defaults turns off`)
 	expectErr(t, "[[actions]]\nslug = \"a\"\nsteps = [{ action = \"status\" }]\n",
 		`action "a": "status" is built in, so it can't be a step; write { ask = "status" }`)
+	expectErr(t, "[[actions]]\nslug = \"a\"\nsteps = [{ action = \"milestone\" }]\n",
+		`action "a": "milestone" is built in, so it can't be a step; write { ask = "milestone" }`)
 	expectErr(t, "[[actions]]\nslug = \"a\"\nsteps = [{ action = \"comment\" }]\n", `"comment" is built in, so it can't be a step`)
 	expectErr(t, "[[actions]]\nslug = \"a\"\nsteps = [{ action = \"a\" }]\n", `action "a" runs itself: a → a`)
 	expectErr(t, `
@@ -261,16 +272,16 @@ action = "triage"
 key = "e"
 action = "blocked"
 `)
-	// Defaults a S P D T R b remain, then the new t and the replaced e: 9 in all.
+	// Defaults a S P D M T R b remain, then the new t and the replaced e: 10 in all.
 	var got []string
 	for _, b := range cfg.Bindings {
 		got = append(got, b.Key.String()+"="+b.Action)
 	}
-	if want := []string{"a=assign", "S=status", "P=priority", "D=sla", "T=team", "R=reply", "b=bookmark", "t=triage", "e=blocked"}; !slices.Equal(got, want) {
+	if want := []string{"a=assign", "S=status", "P=priority", "D=sla", "M=milestone", "T=team", "R=reply", "b=bookmark", "t=triage", "e=blocked"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if plain := parseOK(t, ""); len(plain.Bindings) != 9 {
-		t.Errorf("got %d default bindings, want 9", len(plain.Bindings))
+	if plain := parseOK(t, ""); len(plain.Bindings) != 10 {
+		t.Errorf("got %d default bindings, want 10", len(plain.Bindings))
 	}
 }
 
@@ -454,7 +465,7 @@ func TestSampleExamplesParse(t *testing.T) {
 	if got, want := slugs(cfg.Actions), []string{"misrouted", "blocked", "triage", "worktree", "copy-prompt", "send-prompt", "open", "copy-id", "copy-url"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v\n%s", got, want, src)
 	}
-	if len(cfg.File.Tabs) != 2 || len(cfg.File.Columns) != 1 || len(cfg.File.Sort) != 1 || len(cfg.Bindings) != 10 || !cfg.Templates.Has("short") {
+	if len(cfg.File.Tabs) != 2 || len(cfg.File.Columns) != 1 || len(cfg.File.Sort) != 1 || len(cfg.Bindings) != 11 || !cfg.Templates.Has("short") {
 		t.Errorf("examples didn't all switch on:\n%s", src)
 	}
 	// A template that is wrong no longer fails Parse, so ask.

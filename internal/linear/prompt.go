@@ -58,8 +58,9 @@ type projectNode struct {
 }
 
 // milestoneNode is a project milestone: name and order in the list
-// queries, all of it in promptQuery.
+// queries, its id too in issueNowQuery, all the rest in promptQuery.
 type milestoneNode struct {
+	ID         string  `json:"id"`
 	Name       string  `json:"name"`
 	SortOrder  float64 `json:"sortOrder"`
 	TargetDate *string `json:"targetDate"`

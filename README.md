@@ -129,6 +129,7 @@ Default action keys, which you can rebind:
 | `S` | status |
 | `P` | priority |
 | `D` | SLA |
+| `M` | milestone |
 | `T` | move to another team |
 | `c` | comment |
 | `R` | reply to a comment |
@@ -137,6 +138,9 @@ Default action keys, which you can rebind:
 
 `D` sets how long the SLA runs, counted from now: pick a length, type one
 (`36h`, `5d`, `2w`), or pick No SLA to remove it.
+
+`M` moves the issue to another milestone of its project, or out of the one
+it's in. An issue that isn't in a project has no milestones to pick from.
 
 Actions that change Linear show a summary of what they'll do and ask
 before sending it.
@@ -205,7 +209,7 @@ Config lives at `~/.config/mash/config.toml` (or
 - **tabs:** add views or projects, and set their order, which to hide,
   their columns and their sort
 - **actions:** steps that change the issue (status, team, labels,
-  assignee, priority) or run a shell command with the issue's details,
+  assignee, priority, SLA, milestone) or run a shell command with the issue's details,
   such as `open {{url}}` or `git switch {{branch}}`
 - **keybindings:** bind your actions to keys
 - **templates:** Go `text/template` files in `templates/` beside the

@@ -172,7 +172,7 @@ func (c Config) BoundAction(msg tea.KeyPressMsg) (string, bool) {
 
 // BuiltinActions are the slugs of the actions mash implements itself. They
 // can't be redefined, but they can be bound to keys or unbound.
-var BuiltinActions = []string{"assign", "status", "priority", "sla", "team", "comment", "reply", "react", "bookmark"}
+var BuiltinActions = []string{"assign", "status", "priority", "sla", "milestone", "team", "comment", "reply", "react", "bookmark"}
 
 // DefaultActions are the actions you get unless you replace them (same
 // slug) or turn them off.
@@ -457,8 +457,9 @@ var builtinAsks = map[string]string{
 	"team":   `{ ask = "team" }`,
 	"assign": `{ ask = "assignee" }`,
 
-	"priority": `{ ask = "priority" }`,
-	"sla":      `{ ask = "sla" }`,
+	"priority":  `{ ask = "priority" }`,
+	"sla":       `{ ask = "sla" }`,
+	"milestone": `{ ask = "milestone" }`,
 }
 
 // expandActions puts each action step's action's steps in its place, so
@@ -674,10 +675,10 @@ func parseStep(raw any) (action.Step, error) {
 		}
 		a := action.Ask(s)
 		switch a {
-		case action.AskStatus, action.AskTeam, action.AskLabels, action.AskAssignee, action.AskPriority, action.AskSLA:
+		case action.AskStatus, action.AskTeam, action.AskLabels, action.AskAssignee, action.AskPriority, action.AskSLA, action.AskMilestone:
 			return action.Step{Kind: action.StepAsk, Ask: a}, nil
 		}
-		return action.Step{}, fmt.Errorf("ask %q: use status, team, labels, assignee, priority or sla", s)
+		return action.Step{}, fmt.Errorf("ask %q: use status, team, labels, assignee, priority, sla or milestone", s)
 	}
 
 	names := make([]string, len(stepExamples))

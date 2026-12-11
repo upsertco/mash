@@ -103,6 +103,7 @@ func DefaultBindings() []Binding {
 		{Key: "S", Action: "status"},
 		{Key: "P", Action: "priority"},
 		{Key: "D", Action: "sla"},
+		{Key: "M", Action: "milestone"},
 		{Key: "T", Action: "team"},
 		{Key: "c", Action: "comment"},
 		{Key: "R", Action: "reply"},

@@ -210,6 +210,25 @@ func TestAnSLAIsSetFromWhenItIsSentAndRemovedWithNulls(t *testing.T) {
 	}
 }
 
+func TestAMilestoneIsSetByIDAndRemovedWithNull(t *testing.T) {
+	now := time.Date(2026, 11, 6, 8, 0, 0, 0, time.UTC)
+	set := changesInput(model.Changes{MilestoneID: ptr("m-beta")}, now)
+	if want := map[string]any{"projectMilestoneId": "m-beta"}; !reflect.DeepEqual(set, want) {
+		t.Errorf("set = %v, want %v", set, want)
+	}
+
+	// Removing writes null: left out, Linear would keep the milestone.
+	removed := changesInput(model.Changes{MilestoneID: ptr("")}, now)
+	if want := map[string]any{"projectMilestoneId": nil}; !reflect.DeepEqual(removed, want) {
+		t.Errorf("removed = %v, want %v", removed, want)
+	}
+
+	// Anything else leaves the milestone alone.
+	if in := changesInput(model.Changes{Priority: ptr[uint8](2)}, now); !reflect.DeepEqual(in, map[string]any{"priority": uint8(2)}) {
+		t.Errorf("priority only = %v", in)
+	}
+}
+
 func TestApplySendsAnSLACountedFromNow(t *testing.T) {
 	f := newFake(t, updatedReply)
 	before := time.Now()

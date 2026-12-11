@@ -534,8 +534,8 @@ func (c *Client) Teams(ctx context.Context) ([]model.Team, error) {
 	return out, nil
 }
 
-// IssueNow is the issue's team, status, assignee, priority, labels and
-// cycle now.
+// IssueNow is the issue's team, status, assignee, priority, labels, cycle
+// and milestone now, with the milestones of its project.
 func (c *Client) IssueNow(ctx context.Context, issueID string) (model.IssueNow, error) {
 	body, err := c.post(ctx, issueNowQuery, map[string]any{"id": issueID}, anyFailure)
 	if err != nil {
@@ -545,9 +545,9 @@ func (c *Client) IssueNow(ctx context.Context, issueID string) (model.IssueNow, 
 }
 
 // changesInput is Linear's IssueUpdateInput for ch, sent at now: only the
-// fields that change. `assigneeId` and `cycleId` are written as null to
-// unassign and to leave the cycle, since Linear reads an absent field as
-// "leave it".
+// fields that change. `assigneeId`, `cycleId` and `projectMilestoneId` are
+// written as null to unassign and to leave the cycle or the milestone,
+// since Linear reads an absent field as "leave it".
 //
 // An SLA is set with slaStartedAt and slaBreachesAt, and removed by
 // writing both as null. Linear's schema doesn't list either field (its own
@@ -576,6 +576,13 @@ func changesInput(ch model.Changes, now time.Time) map[string]any {
 		} else {
 			in["slaStartedAt"] = linearTime(now)
 			in["slaBreachesAt"] = linearTime(now.Add(s.For))
+		}
+	}
+	if id := ch.MilestoneID; id != nil {
+		if *id == "" {
+			in["projectMilestoneId"] = nil
+		} else {
+			in["projectMilestoneId"] = *id
 		}
 	}
 	if len(ch.AddLabelIDs) > 0 {

@@ -141,12 +141,14 @@ var teamAction = action.Action{Slug: "team", Steps: []action.Step{{Kind: action.
 // as assign and status do: the pick is the confirmation.
 var noConfirm = false
 
-// priorityAction and slaAction are the built-in "priority" and "sla": set
-// the issue's priority, or how long its SLA runs from now, to what you
-// pick.
+// priorityAction, slaAction and milestoneAction are the built-in
+// "priority", "sla" and "milestone": set the issue's priority, how long
+// its SLA runs from now, or which of its project's milestones it's in, to
+// what you pick.
 var (
-	priorityAction = action.Action{Slug: "priority", Steps: []action.Step{{Kind: action.StepAsk, Ask: action.AskPriority}}, Confirm: &noConfirm}
-	slaAction      = action.Action{Slug: "sla", Steps: []action.Step{{Kind: action.StepAsk, Ask: action.AskSLA}}, Confirm: &noConfirm}
+	priorityAction  = action.Action{Slug: "priority", Steps: []action.Step{{Kind: action.StepAsk, Ask: action.AskPriority}}, Confirm: &noConfirm}
+	slaAction       = action.Action{Slug: "sla", Steps: []action.Step{{Kind: action.StepAsk, Ask: action.AskSLA}}, Confirm: &noConfirm}
+	milestoneAction = action.Action{Slug: "milestone", Steps: []action.Step{{Kind: action.StepAsk, Ask: action.AskMilestone}}, Confirm: &noConfirm}
 )
 
 // startAction runs the action named name on the selected issue, from the
@@ -173,6 +175,9 @@ func (m *Model) startAction(name string) {
 		return
 	case "sla":
 		m.beginRun(slaAction)
+		return
+	case "milestone":
+		m.beginRun(milestoneAction)
 		return
 	case "comment":
 		m.startComment()
@@ -793,7 +798,7 @@ func (m *Model) askRun(r *run, q resolve.Ask) {
 	}
 	if step.Kind == action.StepAsk {
 		switch step.Ask {
-		case action.AskPriority:
+		case action.AskPriority, action.AskMilestone:
 			m.pick.onCurrent = true
 		case action.AskSLA:
 			m.pick.onCurrent = true

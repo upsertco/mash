@@ -2,6 +2,7 @@ package linear
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -465,7 +466,14 @@ func decodeIssueNow(body []byte) (model.IssueNow, error) {
 			Labels        struct {
 				Nodes []labelNode `json:"nodes"`
 			} `json:"labels"`
-			Cycle *idOnly `json:"cycle"`
+			Cycle   *idOnly `json:"cycle"`
+			Project *struct {
+				Name       string `json:"name"`
+				Milestones struct {
+					Nodes []milestoneNode `json:"nodes"`
+				} `json:"projectMilestones"`
+			} `json:"project"`
+			ProjectMilestone *idOnly `json:"projectMilestone"`
 		} `json:"issue"`
 	}
 	if err := decode(body, &data); err != nil {
@@ -491,6 +499,18 @@ func decodeIssueNow(body []byte) (model.IssueNow, error) {
 	}
 	if issue.Cycle != nil {
 		now.Current.CycleID = issue.Cycle.ID
+	}
+	if p := issue.Project; p != nil {
+		now.Project = p.Name
+		// Linear doesn't promise an order; the project's own is sortOrder.
+		nodes := p.Milestones.Nodes
+		slices.SortStableFunc(nodes, func(a, b milestoneNode) int { return cmp.Compare(a.SortOrder, b.SortOrder) })
+		for _, n := range nodes {
+			now.Milestones = append(now.Milestones, model.MilestoneChoice{ID: n.ID, Name: n.Name})
+		}
+	}
+	if issue.ProjectMilestone != nil {
+		now.MilestoneID = issue.ProjectMilestone.ID
 	}
 	return now, nil
 }

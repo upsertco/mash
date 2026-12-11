@@ -520,6 +520,55 @@ func TestTheIssueAsItIsNowDecodesEveryFieldARunNeeds(t *testing.T) {
 	wantKind(t, err, ErrNotFound)
 }
 
+func TestTheIssueAsItIsNowHasItsProjectsMilestonesInOrder(t *testing.T) {
+	now, err := decodeIssueNow([]byte(`{"data":{"issue":{
+ "team":{"id":"t","key":"T"},"state":{"id":"s","name":"Todo","type":"unstarted"},"labels":{"nodes":[]},
+ "project":{"name":"Apollo","projectMilestones":{"nodes":[
+   {"id":"m-beta","name":"Beta","sortOrder":20.5},
+   {"id":"m-alpha","name":"Alpha","sortOrder":-3}]}},
+ "projectMilestone":{"id":"m-beta"}
+}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.MilestoneChoice{{ID: "m-alpha", Name: "Alpha"}, {ID: "m-beta", Name: "Beta"}}
+	if now.Project != "Apollo" || now.MilestoneID != "m-beta" || !slices.Equal(now.Milestones, want) {
+		t.Errorf("now = %+v", now)
+	}
+
+	// In a project, but in none of its milestones.
+	none, err := decodeIssueNow([]byte(`{"data":{"issue":{
+ "team":{"id":"t","key":"T"},"state":{"id":"s","name":"Todo","type":"unstarted"},"labels":{"nodes":[]},
+ "project":{"name":"Apollo","projectMilestones":{"nodes":[{"id":"m-alpha","name":"Alpha","sortOrder":1}]}},
+ "projectMilestone":null
+}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if none.Project != "Apollo" || none.MilestoneID != "" || len(none.Milestones) != 1 {
+		t.Errorf("none = %+v", none)
+	}
+
+	// In no project.
+	bare, err := decodeIssueNow([]byte(`{"data":{"issue":{
+ "team":{"id":"t","key":"T"},"state":{"id":"s","name":"Todo","type":"unstarted"},"labels":{"nodes":[]},
+ "project":null,"projectMilestone":null}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bare.Project != "" || bare.MilestoneID != "" || len(bare.Milestones) != 0 {
+		t.Errorf("bare = %+v", bare)
+	}
+}
+
+func TestTheIssueQueryAsksForItsProjectsMilestones(t *testing.T) {
+	for _, want := range []string{"project { name projectMilestones(first: 50) { nodes { id name sortOrder } } }", "projectMilestone { id }"} {
+		if !strings.Contains(issueNowQuery, want) {
+			t.Errorf("issueNowQuery doesn't ask for %s", want)
+		}
+	}
+}
+
 func TestTheIssueQueryAsksForAtMostAPageOfLabels(t *testing.T) {
 	if !strings.Contains(issueNowQuery, "labels(first: 250)") {
 		t.Error("issueNowQuery doesn't ask for labels(first: 250)")

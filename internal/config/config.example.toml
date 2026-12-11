@@ -24,7 +24,8 @@
 # finds "blocked"); enter runs the one highlighted.
 #
 # Built-in action slugs, for keybindings:
-#     assign  status  priority  sla  team  comment  reply  react  bookmark
+#     assign  status  priority  sla  milestone  team  comment  reply
+#     react  bookmark
 # Default actions, which you can replace (give yours the same slug) or
 # turn off:
 #     open  copy-id  copy-branch  copy-url
@@ -78,7 +79,9 @@
 #                                   action runs: a number and m, h, d or w
 #                                   ("90m" "3d" "1w"), or "none" to remove it
 #     { ask = "team" }              pick it when the action runs ("status"
-#                                   "team" "labels" "assignee" "priority" "sla")
+#                                   "team" "labels" "assignee" "priority" "sla"
+#                                   "milestone"). The milestones offered are
+#                                   those of the issue's project.
 # and a step that runs a shell command, with the placeholders above:
 #     { run = "open {{url}}" }
 # A step can also run another action (yours, or a default like
@@ -209,8 +212,8 @@
 # A file named agent.md replaces the whole built-in.
 
 # Keys that run an action (by slug) straight from the list, without the
-# menu. Defaults: a = assign, S = status, T = team, c = comment,
-# R = reply, e = react, b = bookmark.
+# menu. Defaults: a = assign, S = status, P = priority, D = sla,
+# M = milestone, T = team, c = comment, R = reply, e = react, b = bookmark.
 # Your bindings are added to these; binding a key that already has a
 # default replaces it. Write a key as "t" or "ctrl+t". mash's own keys
 # (j k h l g G [ ] 1-9 / F s p r ? q space, ctrl+c/d/u) can't be bound.

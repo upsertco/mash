@@ -160,6 +160,18 @@ type IssueNow struct {
 	// When the SLA runs out, as Issue.SLABreachesAt; "" when there's none.
 	SLABreachesAt string
 	Current       IssueLabels
+	// The name of the issue's project, "" when it has none.
+	Project string
+	// That project's milestones, in the project's order.
+	Milestones []MilestoneChoice
+	// The milestone the issue is in, "" for none.
+	MilestoneID string
+}
+
+// MilestoneChoice is a milestone an issue can be put in.
+type MilestoneChoice struct {
+	ID   string
+	Name string
 }
 
 // Activity is what has happened on an issue: changes and comments, oldest
@@ -495,15 +507,17 @@ type AssigneeChange struct {
 }
 
 // Changes is one issueUpdate's worth of edits. Only the set fields change.
-// When sent to Linear, `assigneeId` and `cycleId` are written as JSON null
-// to unassign and to leave the cycle, since Linear reads an absent field as
-// "leave it".
+// When sent to Linear, `assigneeId`, `cycleId` and `projectMilestoneId` are
+// written as JSON null to unassign and to leave the cycle or the milestone,
+// since Linear reads an absent field as "leave it".
 type Changes struct {
 	TeamID   *string
 	StateID  *string
 	Assignee *AssigneeChange
 	Priority *uint8
 	SLA      *SLAChange
+	// The milestone to put the issue in; "" takes it out of the one it has.
+	MilestoneID *string
 	// Leave the current cycle (moving teams drops the old team's cycle).
 	ClearCycle     bool
 	AddLabelIDs    []string
@@ -520,7 +534,7 @@ type SLAChange struct {
 // Empty reports whether nothing would change.
 func (c Changes) Empty() bool {
 	return c.TeamID == nil && c.StateID == nil && c.Assignee == nil &&
-		c.Priority == nil && c.SLA == nil && !c.ClearCycle &&
+		c.Priority == nil && c.SLA == nil && c.MilestoneID == nil && !c.ClearCycle &&
 		len(c.AddLabelIDs) == 0 && len(c.RemoveLabelIDs) == 0
 }
 
